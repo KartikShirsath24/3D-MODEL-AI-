@@ -1,0 +1,6 @@
+{
+  "name": "Atelier Plan",
+  "description": "Interactive 3D architectural building plan viewer with full interior furnishings, dynamic sun and interior lighting controls, cutaway views, and guided room tours.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

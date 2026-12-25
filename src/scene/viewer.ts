@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   LEVEL1_Y,
   LEVEL2_Y,
@@ -13,15 +12,26 @@ import {
 } from '../data/buildingData';
 import type {
   ArchitecturalBlueprint,
+  CanonicalBuildingSpec,
   InteriorThemeId,
+  SceneVerificationReport,
 } from '../data/blueprintTypes';
 import { createProceduralTextures } from './textures';
 import { createArchitecturalMaterials } from './materials';
 import { buildArchitecturalModel } from './building';
 import { buildFromBlueprint } from './parametricBuilder';
+import { applyBuildStageVisibility } from './sceneVerifier';
 import { buildNeighborhood } from './neighborhood';
 import { createSiteGroundManager } from './siteGround';
 import { applyInteriorLighting, createLightingRig } from './lighting';
+import {
+  exportBlenderPythonScript,
+  exportProceduralBlenderTowerScript,
+  exportSceneToGLB,
+  exportSceneToGLTF,
+  exportSceneToOBJ,
+} from './blenderExport';
+import { COURTYARD_PAVILION_MANIFEST, type AcceptanceCameraSpec } from './sceneManifest';
 
 export interface ProjectedLabel {
   id: string;
@@ -102,6 +112,7 @@ export class ArchitecturalViewer {
   private currentTowerFloor = 1;
   private towerFloorsCount = 12;
   private activeInteriorTheme: InteriorThemeId = 'ivory-walnut';
+  private activeBuildStage: number | null = null;
   private activeCoords: { lat: number; lng: number } | null = null;
   private lastGroundKey = '';
   private frameId = 0;
@@ -146,12 +157,8 @@ export class ArchitecturalViewer {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
-    // Scene & Environment
+    // Scene (procedural sky PMREM baked right after lighting rig init)
     this.scene = new THREE.Scene();
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environment = envTex;
-    pmrem.dispose();
 
     // Camera
     this.camera = new THREE.PerspectiveCamera(44, width / height, 0.15, 760);
@@ -338,6 +345,16 @@ export class ArchitecturalViewer {
       f.visible = s.showFurniture;
     });
 
+    if (this.activeBuildStage !== null && this.activeBuildStage < 6 && !this.isTower) {
+      applyBuildStageVisibility(this.building.root, this.activeBuildStage);
+      if (this.activeBuildStage < 3) {
+        this.building.roofGroup.visible = false;
+      }
+      if (this.activeBuildStage === 4) {
+        this.building.roofGroup.visible = false;
+      }
+    }
+
     if (instant) {
       this.currentExploded = s.exploded;
       this.applyExplodedOffsets(s.exploded);
@@ -362,7 +379,7 @@ export class ArchitecturalViewer {
 
     this.syncSiteGround(useRealGround, s.siteGroundMode);
 
-    // Lighting & atmosphere
+    // Lighting & atmosphere (+ dynamic procedural sky PMREM reflections)
     this.lighting.update({
       azimuthDeg: s.sunAzimuth,
       elevationDeg: s.sunElevation,
@@ -371,6 +388,9 @@ export class ArchitecturalViewer {
       interiorDimmer: s.interiorDimmer,
       isSoftwareGl: this.isSoftwareGl,
     });
+    if (!this.isSoftwareGl || instant) {
+      this.lighting.bakeEnvironment(this.renderer, instant);
+    }
     applyInteriorLighting(
       this.building,
       this.materials,
@@ -549,6 +569,8 @@ export class ArchitecturalViewer {
     isTower: boolean;
     towerFloors: number;
     activeTowerFloor: number;
+    canonicalSpec?: CanonicalBuildingSpec;
+    verificationReport?: SceneVerificationReport;
   } {
     this.scene.remove(this.building.root);
     this.building.dispose();
@@ -562,6 +584,8 @@ export class ArchitecturalViewer {
     let isTower = false;
     let towerFloors = 1;
     let activeTowerFloor = 1;
+    let canonicalSpec: CanonicalBuildingSpec | undefined;
+    let verificationReport: SceneVerificationReport | undefined;
 
     if (!bp) {
       this.building = buildArchitecturalModel(this.materials, this.isSoftwareGl);
@@ -587,6 +611,8 @@ export class ArchitecturalViewer {
       isTower = Boolean(built.isTower);
       towerFloors = built.towerFloors ?? stories;
       activeTowerFloor = built.activeTowerFloor ?? 1;
+      canonicalSpec = built.canonicalSpec;
+      verificationReport = built.verificationReport;
       this.activeCoords = bp.siteContext
         ? { lat: bp.siteContext.lat, lng: bp.siteContext.lng }
         : null;
@@ -607,6 +633,9 @@ export class ArchitecturalViewer {
     this.lighting.setTowerScale(isTower);
     this.scene.add(this.building.root);
     this.applySceneState(this.state, true);
+    if (!this.isTower) {
+      applyBuildStageVisibility(this.building.root, this.activeBuildStage);
+    }
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
@@ -623,7 +652,56 @@ export class ArchitecturalViewer {
       isTower,
       towerFloors,
       activeTowerFloor,
+      canonicalSpec,
+      verificationReport,
     };
+  }
+
+  public setBuildStage(stage: number | null) {
+    this.activeBuildStage = stage;
+    if (!this.isTower) {
+      applyBuildStageVisibility(this.building.root, stage);
+    }
+    if (stage === null || stage >= 6) {
+      this.applySceneState(this.state, false);
+    } else if (stage < 3) {
+      this.state.viewMode = 'exterior';
+      this.building.level2Group.visible = this.activeStories === 2;
+      this.building.roofGroup.visible = false;
+    } else if (stage === 3) {
+      this.state.viewMode = 'exterior';
+      this.building.level2Group.visible = this.activeStories === 2;
+      this.building.roofGroup.visible = this.state.showRoof;
+    } else if (stage === 4) {
+      this.building.roofGroup.visible = false;
+    } else {
+      const hideRoofForPlan =
+        this.state.viewMode === 'cutaway' ||
+        this.state.viewMode === 'level1' ||
+        this.state.viewMode === 'level2';
+      this.building.roofGroup.visible = this.state.showRoof && !hideRoofForPlan;
+    }
+    this.requestRender();
+  }
+
+  public flyToCamera(
+    pos: [number, number, number],
+    target: [number, number, number],
+    level?: 0 | 1 | 2
+  ) {
+    if (!this.isTower && level === 1) {
+      this.state.viewMode = 'level1';
+      this.building.roofGroup.visible = false;
+      this.building.level2Group.visible = false;
+    } else if (!this.isTower && level === 2 && this.activeStories === 2) {
+      this.state.viewMode = 'level2';
+      this.building.roofGroup.visible = false;
+      this.building.level2Group.visible = true;
+    }
+    _targetPos.set(pos[0], pos[1], pos[2]);
+    _targetLook.set(target[0], target[1], target[2]);
+    this.cameraTransitioning = true;
+    this.requestRender();
   }
 
   public flyToRoom(roomId: string) {
@@ -666,9 +744,198 @@ export class ArchitecturalViewer {
     this.requestRender();
   }
 
-  public captureSnapshot(): string {
+  public captureSnapshot(
+    mimeType: 'image/png' | 'image/jpeg' = 'image/png',
+    quality = 0.92
+  ): string {
     this.renderer.render(this.scene, this.camera);
-    return this.renderer.domElement.toDataURL('image/png');
+    return this.renderer.domElement.toDataURL(mimeType, quality);
+  }
+
+  public getCameraExportPose(): {
+    cameraPos: [number, number, number];
+    cameraTarget: [number, number, number];
+    fovDeg: number;
+  } {
+    return {
+      cameraPos: [
+        this.camera.position.x,
+        this.camera.position.y,
+        this.camera.position.z,
+      ],
+      cameraTarget: [
+        this.controls.target.x,
+        this.controls.target.y,
+        this.controls.target.z,
+      ],
+      fovDeg: this.camera.fov,
+    };
+  }
+
+  public captureMultiAngleSnapshots(): string[] {
+    const savedPos = this.camera.position.clone();
+    const savedTarget = this.controls.target.clone();
+    const savedQuat = this.camera.quaternion.clone();
+    const frames: string[] = [];
+
+    const grabJpeg = (maxWidth = 1024): string => {
+      this.renderer.render(this.scene, this.camera);
+      const src = this.renderer.domElement;
+      const scale = Math.min(1, maxWidth / Math.max(1, src.width));
+      if (scale >= 0.99) {
+        return src.toDataURL('image/jpeg', 0.8);
+      }
+      const off = document.createElement('canvas');
+      off.width = Math.max(1, Math.round(src.width * scale));
+      off.height = Math.max(1, Math.round(src.height * scale));
+      const ctx = off.getContext('2d');
+      if (!ctx) return src.toDataURL('image/jpeg', 0.78);
+      ctx.drawImage(src, 0, 0, off.width, off.height);
+      return off.toDataURL('image/jpeg', 0.8);
+    };
+
+    try {
+      // Frame 1: Current user framing
+      frames.push(grabJpeg(960));
+
+      // Frame 2: Alternate elevated +55° orbit inspection angle
+      const offset = savedPos.clone().sub(savedTarget);
+      const horiz = Math.max(3, Math.hypot(offset.x, offset.z));
+      const baseAngle = Math.atan2(offset.x, offset.z);
+      const altAngle = baseAngle + THREE.MathUtils.degToRad(58);
+      this.camera.position.set(
+        savedTarget.x + Math.sin(altAngle) * horiz * 1.08,
+        Math.max(savedPos.y + horiz * 0.28, savedTarget.y + 4.5),
+        savedTarget.z + Math.cos(altAngle) * horiz * 1.08
+      );
+      this.camera.lookAt(savedTarget);
+      frames.push(grabJpeg(960));
+    } finally {
+      this.camera.position.copy(savedPos);
+      this.controls.target.copy(savedTarget);
+      this.camera.quaternion.copy(savedQuat);
+      this.camera.updateMatrixWorld();
+      this.controls.update();
+      this.renderer.render(this.scene, this.camera);
+    }
+
+    return frames;
+  }
+
+  /**
+   * Captures all 10 canonical acceptance benchmark viewpoints synced with
+   * Blender's modules/cameras.py, then restores the user's exact viewport state.
+   */
+  public captureAcceptanceShotPack(
+    maxDim = 960
+  ): Array<{ id: AcceptanceCameraSpec['id']; label: string; dataUrl: string }> {
+    const savedPos = this.camera.position.clone();
+    const savedTarget = this.controls.target.clone();
+    const savedQuat = this.camera.quaternion.clone();
+    const savedFov = this.camera.fov;
+    const savedRoofVis = this.building.roofGroup.visible;
+    const savedL2Vis = this.building.level2Group.visible;
+
+    const shots: Array<{ id: AcceptanceCameraSpec['id']; label: string; dataUrl: string }> = [];
+    const srcCanvas = this.renderer.domElement;
+
+    const grab = (): string => {
+      this.camera.updateProjectionMatrix();
+      this.camera.updateMatrixWorld();
+      this.renderer.render(this.scene, this.camera);
+      const scale = Math.min(1, maxDim / Math.max(srcCanvas.width || 1, srcCanvas.height || 1));
+      const tw = Math.max(320, Math.round((srcCanvas.width || 640) * scale));
+      const th = Math.max(180, Math.round((srcCanvas.height || 360) * scale));
+      const c = document.createElement('canvas');
+      c.width = tw;
+      c.height = th;
+      const ctx = c.getContext('2d');
+      if (!ctx) return srcCanvas.toDataURL('image/jpeg', 0.8);
+      ctx.drawImage(srcCanvas, 0, 0, tw, th);
+      return c.toDataURL('image/jpeg', 0.82);
+    };
+
+    try {
+      for (const spec of COURTYARD_PAVILION_MANIFEST.acceptanceCameras) {
+        this.building.roofGroup.visible = spec.viewMode !== 'cutaway';
+        this.building.level2Group.visible = true;
+        this.camera.fov = spec.fov;
+        this.camera.position.set(spec.pos[0], spec.pos[1], spec.pos[2]);
+        this.controls.target.set(spec.target[0], spec.target[1], spec.target[2]);
+        this.camera.lookAt(this.controls.target);
+        shots.push({ id: spec.id, label: spec.label, dataUrl: grab() });
+      }
+    } finally {
+      this.building.roofGroup.visible = savedRoofVis;
+      this.building.level2Group.visible = savedL2Vis;
+      this.camera.fov = savedFov;
+      this.camera.position.copy(savedPos);
+      this.controls.target.copy(savedTarget);
+      this.camera.quaternion.copy(savedQuat);
+      this.camera.updateProjectionMatrix();
+      this.camera.updateMatrixWorld();
+      this.controls.update();
+      this.renderer.render(this.scene, this.camera);
+    }
+
+    return shots;
+  }
+
+  public getSunAngles(): { azimuthDeg: number; elevationDeg: number } {
+    return {
+      azimuthDeg: this.state.sunAzimuth,
+      elevationDeg: this.state.sunElevation,
+    };
+  }
+
+  public async exportGLB(buildingName: string): Promise<string> {
+    this.building.root.updateMatrixWorld(true);
+    return exportSceneToGLB(this.building.root, buildingName);
+  }
+
+  public async exportGLTF(buildingName: string): Promise<string> {
+    this.building.root.updateMatrixWorld(true);
+    return exportSceneToGLTF(this.building.root, buildingName);
+  }
+
+  public exportOBJ(buildingName: string): string {
+    this.building.root.updateMatrixWorld(true);
+    return exportSceneToOBJ(this.building.root, buildingName);
+  }
+
+  public exportBlenderScript(opts: {
+    buildingName: string;
+    glbFilename: string;
+    animateTurntable: boolean;
+  }): string {
+    const pose = this.getCameraExportPose();
+    return exportBlenderPythonScript({
+      buildingName: opts.buildingName,
+      glbFilename: opts.glbFilename,
+      sunAzimuthDeg: this.state.sunAzimuth,
+      sunElevationDeg: this.state.sunElevation,
+      cameraPos: pose.cameraPos,
+      cameraTarget: pose.cameraTarget,
+      fovDeg: pose.fovDeg,
+      animateTurntable: opts.animateTurntable,
+      isTower: this.isTower,
+      towerFloors: this.towerFloorsCount,
+      activeFloor: this.currentTowerFloor,
+    });
+  }
+
+  public exportNativeTowerBlenderScript(opts: {
+    buildingName: string;
+    towerFloors: number;
+    animateTurntable: boolean;
+  }): string {
+    return exportProceduralBlenderTowerScript({
+      buildingName: opts.buildingName,
+      towerFloors: opts.towerFloors,
+      sunAzimuthDeg: this.state.sunAzimuth,
+      sunElevationDeg: this.state.sunElevation,
+      animateTurntable: opts.animateTurntable,
+    });
   }
 
   public requestRender = () => {

@@ -8,6 +8,14 @@ import type {
   InteriorThemeId,
 } from '../data/blueprintTypes';
 import { INTERIOR_THEMES } from '../data/blueprintTypes';
+import type {
+  CanonicalBuildingSpec,
+  CanonicalWallSegment,
+  SceneVerificationReport,
+} from '../data/blueprintTypes';
+import { solveCanonicalBuilding } from './canonicalSolver';
+import { verifyAndRepairScene } from './sceneVerifier';
+import { computeVillaStairPlan, runArchitectBrain } from './architectBrain';
 import {
   createArchitecturalTree,
   createBedSuite,
@@ -48,8 +56,10 @@ import {
   addRoundedBox,
   addSkylineBackdrop,
   addSoffitDownlights,
+  addVerticalTowerSignage,
   addWallSconce,
   addWoodSlatFeatureWall,
+  createPalmTree,
 } from './architecturalDetails';
 
 export interface BuildBlueprintOptions {
@@ -68,6 +78,8 @@ export interface GeneratedBuildingResult {
   activeTowerFloor?: number;
   towerFloorHeight?: number;
   podiumHeight?: number;
+  canonicalSpec?: CanonicalBuildingSpec;
+  verificationReport?: SceneVerificationReport;
 }
 
 const addGlassWall = addDetailedGlassWall;
@@ -197,7 +209,7 @@ function furnishRoom(
         facingPositive: true,
       });
     }
-    addCoveCeilingFrame(roomGroup, m, Math.max(2.0, rw - 0.24), Math.max(2.0, rd - 0.24), wallH - 0.04);
+    addCoveCeilingFrame(roomGroup, m, Math.max(2.0, rw - 0.24), Math.max(2.0, rd - 0.24), wallH - 0.1);
   } else if (t === 'dining') {
     const dining = createDiningSet(m);
     dining.scale.setScalar(Math.max(0.72, scaleFit * 0.92));
@@ -208,14 +220,14 @@ function furnishRoom(
     const art = createFramedArt(m, m.art1, Math.min(1.4, rw * 0.45), 0.95, true);
     art.position.set(0, 1.65, -rd / 2 + 0.14);
     roomGroup.add(art);
-    addCoveCeilingFrame(roomGroup, m, Math.max(2.0, rw - 0.24), Math.max(2.0, rd - 0.24), wallH - 0.04);
+    addCoveCeilingFrame(roomGroup, m, Math.max(2.0, rw - 0.24), Math.max(2.0, rd - 0.24), wallH - 0.1);
   } else if (t === 'kitchen') {
     const kitchen = createKitchenAssembly(m);
     const ks = Math.min(0.92, Math.min(rw / 4.2, rd / 6.2));
     kitchen.scale.setScalar(Math.max(0.6, ks));
     kitchen.position.set(0, 0, 0);
     roomGroup.add(kitchen);
-    addCoveCeilingFrame(roomGroup, m, Math.max(2.0, rw - 0.24), Math.max(2.0, rd - 0.24), wallH - 0.04);
+    addCoveCeilingFrame(roomGroup, m, Math.max(2.0, rw - 0.24), Math.max(2.0, rd - 0.24), wallH - 0.1);
   } else if (t === 'primary-bedroom' || t === 'bedroom') {
     const isPrim = t === 'primary-bedroom';
     addWoodSlatFeatureWall(roomGroup, m, {
@@ -236,7 +248,7 @@ function furnishRoom(
     art.position.set(0, 1.78, -rd / 2 + 0.19);
     roomGroup.add(art);
     if (isPrim) {
-      addCoveCeilingFrame(roomGroup, m, Math.max(2.0, rw - 0.24), Math.max(2.0, rd - 0.24), wallH - 0.04);
+      addCoveCeilingFrame(roomGroup, m, Math.max(2.0, rw - 0.24), Math.max(2.0, rd - 0.24), wallH - 0.1);
     }
     if (isPrim && rw >= 3.8) {
       const plant = createPlanter(m, 0.95);
@@ -519,6 +531,14 @@ function buildTowerFromBlueprint(
     addBox(level1Group, 0.56, podiumH, 0.72, whiteFinMat, i * 4.7, podiumH / 2 + 0.11, podD / 2 - 0.36);
     addBox(level1Group, 0.56, podiumH, 0.72, whiteFinMat, i * 4.7, podiumH / 2 + 0.11, -podD / 2 + 0.36);
   }
+  // Vertical warm timber-slat screens flanking the double-height glazed lobby
+  for (const xSide of [-1, 1] as const) {
+    for (let s = 0; s < 14; s++) {
+      const sx = xSide * (podW / 2 - 0.45 - s * 0.34);
+      addBox(level1Group, 0.085, podiumH - 0.38, 0.18, m.cedar, sx, podiumH / 2 + 0.06, podD / 2 - 0.16, true, true);
+      addBox(level1Group, 0.085, podiumH - 0.38, 0.18, m.cedar, sx, podiumH / 2 + 0.06, -podD / 2 + 0.16, true, true);
+    }
+  }
   // Crisp horizontal podium cornice canopy slab
   addBox(level1Group, podW + 1.0, 0.34, podD + 1.0, whiteFinMat, 0, podiumH + 0.02, 0);
 
@@ -574,9 +594,21 @@ function buildTowerFromBlueprint(
   siteGroup.add(umb);
   furnitureObjects.push(umb);
 
-  // Landscaped podium corner hedge beds & architectural multi-puff trees
+  // Landscaped podium corner hedge beds, feather palm trees & perimeter trees
   addHedgeBed(siteGroup, m, -12.6, pz, 5.2, 1.8, 3);
   addHedgeBed(siteGroup, m, 12.6, pz, 5.2, 1.8, 7);
+  for (const [px, palmZ, ph, pSeed] of [
+    [-14.6, podD / 2 + 1.8, 6.4, 3],
+    [-9.2, podD / 2 + 2.3, 5.8, 8],
+    [9.2, podD / 2 + 2.3, 6.1, 14],
+    [14.6, podD / 2 + 1.8, 6.5, 21],
+    [-10.4, -podD / 2 - 2.6, 5.9, 27],
+    [10.4, -podD / 2 - 2.6, 6.2, 33],
+  ]) {
+    const palm = createPalmTree(m, ph, pSeed, localMaterials);
+    palm.position.set(px, 0.2, palmZ);
+    siteGroup.add(palm);
+  }
   for (let i = 0; i < 6; i++) {
     const side = i % 2 === 0 ? -1 : 1;
     const tx = side * (podW / 2 + 2.8);
@@ -638,8 +670,8 @@ function buildTowerFromBlueprint(
         const fx = wing.cx - wing.w / 2 + b * bayW;
         // Skip duplicated edge fin on core bridge edges so fins never double-up
         if (!(wing.isCore && (b === 0 || b === wing.bays))) {
-          addBox(targetGroup, 0.26, floorH, 0.52, whiteFinMat, fx, fy + floorH / 2, wing.cz + wing.d / 2 + 0.02);
-          addBox(targetGroup, 0.26, floorH, 0.52, whiteFinMat, fx, fy + floorH / 2, wing.cz - wing.d / 2 - 0.02);
+          addBox(targetGroup, 0.27, floorH, 0.58, whiteFinMat, fx, fy + floorH / 2, wing.cz + wing.d / 2 + 0.04);
+          addBox(targetGroup, 0.27, floorH, 0.58, whiteFinMat, fx, fy + floorH / 2, wing.cz - wing.d / 2 - 0.04);
         }
 
         if (b < wing.bays) {
@@ -805,6 +837,33 @@ function buildTowerFromBlueprint(
     else if (f > activeFloor) addExteriorFloor(roofGroup, f);
   }
 
+  // Vertical embossed bronze architectural tower signage blades flanking the South wings
+  const signWord = bp.name.split(/\s+/)[0] || 'ATELIER';
+  const signH = Math.min(18, Math.max(9.6, (towerFloors - Math.min(activeFloor, towerFloors - 3)) * floorH * 0.72));
+  const signYBot = Math.max(podiumH + 0.6, totalTowerTop - signH - 1.2);
+  addVerticalTowerSignage(
+    roofGroup,
+    signWord,
+    -13.92,
+    signYBot,
+    9.02,
+    signH,
+    1.12,
+    localMaterials,
+    localTextures
+  );
+  addVerticalTowerSignage(
+    roofGroup,
+    signWord,
+    13.92,
+    signYBot,
+    9.02,
+    signH,
+    1.12,
+    localMaterials,
+    localTextures
+  );
+
   // =========================================================================
   // OPEN LANDSCAPED ROOFTOP GARDEN TERRACE (FIXED — NO SOLID HOVERING LID!)
   // =========================================================================
@@ -957,7 +1016,8 @@ function buildTowerFromBlueprint(
   // Front stair wall with real 1.05m fire-door opening at X = -2.1..-1.05
   addCutWall(0.65, 0.2, -2.48, -2.0, whiteFinMat);
   addCutWall(3.85, 0.2, 0.92, -2.0, whiteFinMat);
-  addOpenDoorLeaf(-2.12, -1.9, 0.5, 0.9);
+  // Swing fire door outward (+Z) into lobby so it never clips the lower stair flight
+  addOpenDoorLeaf(-2.12, -1.96, -0.58, 0.9);
   // Central concrete divider spine wall inside stairwell
   addCutWall(3.3, 0.14, -0.35, -3.65, m.concrete, 2.55);
   // Mid-landing slab cleanly fitted at east end (X: +1.4..+2.7, Z: -5.2..-2.1)
@@ -974,14 +1034,11 @@ function buildTowerFromBlueprint(
     const sy = intY + 1.48 + s * 0.145;
     addBox(level2Group, 0.34, 0.145, 1.38, m.concrete, sx, sy, -4.46, true, true);
   }
-  // Matte-black steel handrails along both stair runs
-  for (const [rz, ry0, rotZ] of [
-    [-2.84, intY + 0.95, 0.42],
-    [-4.46, intY + 2.35, -0.42],
-  ] as Array<[number, number, number]>) {
-    const rail = addBox(level2Group, 3.2, 0.045, 0.045, m.matteBlackSteel, -0.25, ry0 + 0.55, rz + 0.66, false, false);
-    rail.rotation.z = rotZ;
-  }
+  // Matte-black steel handrails aligned to tread slopes and clipped beneath cutaway wall cap
+  const lowerRail = addBox(level2Group, 2.85, 0.045, 0.045, m.matteBlackSteel, -0.29, intY + 1.54, -2.84 + 0.66, false, false);
+  lowerRail.rotation.z = 0.415;
+  const upperRail = addBox(level2Group, 2.85, 0.045, 0.045, m.matteBlackSteel, -0.18, intY + 2.52, -4.46 + 0.66, false, false);
+  upperRail.rotation.z = -0.39;
 
   // Party demising walls separating Flat A/B (West) and Flat D/C (East)
   addCutWall(10.2, 0.22, -8.9, 0, intWallMat);
@@ -993,15 +1050,15 @@ function buildTowerFromBlueprint(
     // Outer shadow-well flanks closing flats cleanly behind Z = ±5.3
     addCutWall(0.22, 3.3, wx, 6.95, whiteFinMat);
     addCutWall(0.22, 3.3, wx, -6.95, whiteFinMat);
-    // Short stub framing South apartment entry doorway (doorway gap Z = +0.65 .. +1.70)
+    // Short stub framing South apartment entry doorway (doorway gap Z = +0.60 .. +1.70)
     addCutWall(0.22, 0.6, wx, 0.3, intWallMat);
     addCutWall(0.22, 3.6, wx, 3.5, intWallMat);
-    // Short stub framing North apartment entry doorway (doorway gap Z = -1.70 .. -0.65)
+    // Short stub framing North apartment entry doorway (doorway gap Z = -1.70 .. -0.60)
     addCutWall(0.22, 0.6, wx, -0.3, intWallMat);
     addCutWall(0.22, 3.6, wx, -3.5, intWallMat);
-    // Open oak apartment entry door leaves swinging gently inward
-    addOpenDoorLeaf(wx, 0.7, xSign < 0 ? Math.PI - 0.65 : 0.65, 0.92);
-    addOpenDoorLeaf(wx, -0.7, xSign < 0 ? Math.PI + 0.65 : -0.65, 0.92);
+    // Open oak apartment entry door leaves hinged at Z=±0.64 swinging cleanly inward into each flat
+    addOpenDoorLeaf(wx, 0.64, Math.atan2(-0.82, xSign * 0.57), 0.9);
+    addOpenDoorLeaf(wx, -0.64, Math.atan2(0.82, xSign * 0.57), 0.9);
   }
 
   // Warm ambient lobby lighting
@@ -1106,11 +1163,11 @@ function buildTowerFromBlueprint(
     // Vertical wall at u=6.75 separating Living from Bath/Bedroom (open doorway gap v=4.1..5.0!)
     flatWall(0.15, 4.0, 6.75, 2.1); // Bath west wall
     flatWall(0.15, 3.45, 6.75, 6.75); // Bedroom west wall
-    addOpenDoorLeaf(fx(6.75), fz(4.15), opts.xSign < 0 ? Math.PI - 0.55 : 0.55, 0.86);
+    addOpenDoorLeaf(fx(6.75), fz(4.14), Math.atan2(-opts.zSign * 0.81, opts.xSign * 0.58), 0.86);
     // Horizontal wall at v=3.62 separating Bathroom (v=0..3.55) from Primary Bedroom (v=3.7..8.4)
     flatWall(1.9, 0.15, 9.05, 3.62); // Solid wall segment behind vanity
     flatWall(0.32, 0.15, 6.95, 3.62); // Small stub forming en-suite door gap u=7.1..8.05
-    addOpenDoorLeaf(fx(8.05), fz(3.62), opts.zSign > 0 ? Math.PI + 0.5 : -0.5, 0.84);
+    addOpenDoorLeaf(fx(8.06), fz(3.62), Math.atan2(opts.zSign * 0.57, -opts.xSign * 0.82), 0.84);
 
     // 3. Entry Foyer & Dining Nook (u: 0.2..3.1, v: 0.2..4.1) — CLEAR path from entry door!
     const artEntry = createFramedArt(m, m.art3, 0.82, 0.82, true);
@@ -1196,10 +1253,10 @@ function buildTowerFromBlueprint(
     van.rotation.y = opts.zSign > 0 ? Math.PI : 0;
     level2Group.add(van);
     furnitureObjects.push(van);
-    // Ceramic WC toilet neatly positioned beside shower
+    // Ceramic WC toilet neatly positioned beside shower, clear of en-suite doorway path
     const wc = createToilet(m);
     wc.scale.setScalar(0.92);
-    wc.position.set(fx(7.42), flatY + 0.02, fz(2.85));
+    wc.position.set(fx(7.36), flatY + 0.02, fz(1.98));
     wc.rotation.y = opts.xSign < 0 ? -Math.PI / 2 : Math.PI / 2;
     level2Group.add(wc);
     furnitureObjects.push(wc);
@@ -1233,8 +1290,8 @@ function buildTowerFromBlueprint(
 
   // Photography-grade camera angles computed directly from flat local coords (zero wall clipping!)
   const makeFlatCamera = (xSign: -1 | 1, zSign: -1 | 1) => ({
-    cameraPos: [xSign * (3.8 + 4.35), intY + 1.56, zSign * 7.45] as [number, number, number],
-    cameraTarget: [xSign * (3.8 + 4.75), intY + 1.15, zSign * 1.1] as [number, number, number],
+    cameraPos: [xSign * (3.8 + 3.55), intY + 1.54, zSign * 7.55] as [number, number, number],
+    cameraTarget: [xSign * (3.8 + 4.95), intY + 1.18, zSign * 0.65] as [number, number, number],
     markerPos: [xSign * (3.8 + 5.1), intY + 2.2, zSign * 4.4] as [number, number, number],
   });
   const camA = makeFlatCamera(-1, 1);
@@ -1416,10 +1473,15 @@ function buildTowerFromBlueprint(
 }
 
 export function buildFromBlueprint(
-  bp: ArchitecturalBlueprint,
+  rawBp: ArchitecturalBlueprint,
   m: ArchitecturalMaterials,
   options?: BuildBlueprintOptions
 ): GeneratedBuildingResult {
+  // Run the Canonical Architectural AI Brain solver on EVERY generated,
+  // imported, or custom blueprint so walls, openings, stairs, rooms & columns
+  // are derived from one unified, conflict-free coordinate spec.
+  const { blueprint: bp, spec } = solveCanonicalBuilding(rawBp);
+
   if (bp.buildingKind === 'tower' || bp.style === 'luxury-tower') {
     return buildTowerFromBlueprint(bp, m, options);
   }
@@ -1634,6 +1696,198 @@ export function buildFromBlueprint(
     siteGroup.add(tree);
   }
 
+  // Pull exact solved staircase core & Level 2 stairwell void cutout from Canonical Building Spec
+  const hasVillaStair = bp.stories === 2 && Boolean(spec.stair);
+  const stairPlan = spec.stair ?? {
+    axis: 'z' as const,
+    startX: 2.1,
+    startZ: -halfD + 0.58,
+    runLength: 3.5,
+    width: 1.18,
+    risers: 16,
+    riserHeight: 0.2,
+    treadDepth: 0.21,
+    cutX1: 1.43,
+    cutZ1: -halfD + 0.5,
+    cutX2: 2.77,
+    cutZ2: -halfD + 4.16,
+    railEdges: ['west', 'east', 'north'] as Array<'north' | 'south' | 'east' | 'west'>,
+    openEdge: 'south' as const,
+    entryClearanceM: 0.8,
+    landingClearanceM: 2.0,
+  };
+  const { cutX1, cutX2, cutZ1, cutZ2 } = stairPlan;
+
+  // Frosted privacy glazing for bathrooms & entry sidelights (never exposes tubs/toilets!)
+  const frostedGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xdce4ea,
+    roughness: 0.58,
+    metalness: 0.04,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: true,
+    side: THREE.DoubleSide,
+  });
+  localMaterials.push(frostedGlassMat);
+
+  /**
+   * Renders any canonical wall segment (exterior, interior, or CAD) with exact
+   * carved sill walls, headers, solid piers, frames, glazing, and hinged doors.
+   */
+  const renderCanonicalWall = (
+    parent: THREE.Group,
+    seg: CanonicalWallSegment,
+    floorY: number
+  ) => {
+    const dx = seg.x2 - seg.x1;
+    const dz = seg.z2 - seg.z1;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.16) return;
+
+    const wg = new THREE.Group();
+    wg.position.set(seg.x1, floorY, seg.z1);
+    wg.rotation.y = -Math.atan2(dz, dx);
+    wg.userData.brainStage = seg.role === 'exterior' ? 3 : 4;
+    wg.userData.brainRole = seg.role === 'exterior' ? 'exteriorWall' : 'interiorWall';
+    wg.userData.wallId = seg.id;
+
+    const wallMat =
+      seg.materialRole === 'accent'
+        ? accentMat
+        : seg.materialRole === 'extWall'
+          ? extWallMat
+          : intWallMat;
+    const t = seg.thickness;
+
+    // Sort openings cleanly along [0..len] without overlap
+    const openings = [...seg.openings]
+      .filter((o) => o.widthM > 0.3 && o.offsetM >= -0.05 && o.offsetM + o.widthM <= len + 0.05)
+      .sort((a, b) => a.offsetM - b.offsetM);
+
+    let cursor = 0;
+    for (const op of openings) {
+      const oStart = Math.max(cursor, Math.max(0, op.offsetM));
+      const oEnd = Math.min(len, oStart + op.widthM);
+      const oW = oEnd - oStart;
+      if (oW < 0.3) continue;
+
+      // Solid pier before opening
+      if (oStart - cursor > 0.04) {
+        const pw = oStart - cursor;
+        addBox(wg, pw, wallH, t, wallMat, cursor + pw / 2, wallH / 2, 0);
+      }
+
+      const sillH = Math.max(0, Math.min(wallH - 0.3, op.sillM));
+      const headH = Math.max(sillH + 0.3, Math.min(wallH, op.headM));
+      const oH = headH - sillH;
+      const cx = oStart + oW / 2;
+
+      // Lower sill wall
+      if (sillH > 0.04) {
+        addBox(wg, oW, sillH, t, wallMat, cx, sillH / 2, 0);
+      }
+      // Upper header lintel
+      if (wallH - headH > 0.04) {
+        const hh = wallH - headH;
+        addBox(wg, oW, hh, t, wallMat, cx, headH + hh / 2, 0);
+      }
+
+      // Bronze architectural frame jambs + head + sill trim
+      addBox(wg, 0.048, oH, t + 0.03, m.bronzeMetal, oStart + 0.024, sillH + oH / 2, 0);
+      addBox(wg, 0.048, oH, t + 0.03, m.bronzeMetal, oEnd - 0.024, sillH + oH / 2, 0);
+      addBox(wg, oW + 0.05, 0.055, t + 0.035, m.bronzeMetal, cx, headH - 0.02, 0);
+      if (sillH > 0.04) {
+        addBox(wg, oW + 0.06, 0.04, t + 0.06, m.bronzeMetal, cx, sillH + 0.02, 0);
+      } else if (op.type === 'entry-door') {
+        addBox(wg, oW + 0.04, 0.024, t + 0.05, m.basaltPlinth, cx, 0.012, 0, false, true);
+      }
+
+      if (op.type === 'entry-door') {
+        const door = new THREE.Group();
+        const hingeX = op.hingeSide === 'start' ? oStart + 0.04 : oEnd - 0.04;
+        door.position.set(hingeX, 0, 0);
+        door.rotation.y = op.hingeSide === 'start' ? -0.26 : 0.24;
+        const leafW = Math.max(0.6, oW - 0.08);
+        const leafOffset = op.hingeSide === 'start' ? leafW / 2 : -leafW / 2;
+        addRoundedBox(door, leafW, oH - 0.04, 0.08, 0.012, m.cedar, leafOffset, (oH - 0.04) / 2, 0);
+        const handleX = op.hingeSide === 'start' ? leafW - 0.16 : -leafW + 0.16;
+        addBox(door, 0.034, Math.min(1.55, oH * 0.62), 0.038, m.brushedBrass, handleX, 1.22, -0.07);
+        addBox(door, 0.034, Math.min(1.55, oH * 0.62), 0.038, m.brushedBrass, handleX, 1.22, 0.07);
+        wg.add(door);
+      } else if (op.type === 'door') {
+        const door = new THREE.Group();
+        const hingeX = op.hingeSide === 'end' ? oEnd - 0.04 : oStart + 0.04;
+        door.position.set(hingeX, 0, 0);
+        door.rotation.y = op.hingeSide === 'end' ? 0.52 : -0.52;
+        const leafW = Math.max(0.55, oW - 0.08);
+        const leafOffset = op.hingeSide === 'end' ? -leafW / 2 : leafW / 2;
+        addBox(door, leafW, oH - 0.03, 0.05, m.oakFurniture, leafOffset, (oH - 0.03) / 2, 0);
+        const handleX = op.hingeSide === 'end' ? -leafW + 0.14 : leafW - 0.14;
+        addBox(door, 0.1, 0.024, 0.09, m.brushedBrass, handleX, 1.02, 0);
+        wg.add(door);
+      } else if (op.type === 'frosted-window') {
+        const glassPane = addBox(wg, Math.max(0.2, oW - 0.09), Math.max(0.2, oH - 0.09), 0.025, frostedGlassMat, cx, sillH + oH / 2, 0, false, false);
+        glazingObjects.push(glassPane);
+      } else {
+        // Detailed architectural clear glazing / sliding terrace door with crisp mullions
+        const mullions = op.type === 'sliding-door' ? Math.max(2, Math.round(oW / 1.45)) : Math.max(1, Math.round(oW / 1.35));
+        addGlassWall(wg, glazingObjects, m, {
+          axis: 'x',
+          pos: 0,
+          start: oStart + 0.04,
+          end: oEnd - 0.04,
+          yBottom: sillH + 0.04,
+          height: Math.max(0.25, oH - 0.08),
+          mullions,
+          withHandles: op.type === 'sliding-door',
+          withTransom: oH >= 2.2,
+          withCurtains: op.type === 'sliding-door' && oW >= 2.2,
+        });
+      }
+
+      cursor = oEnd;
+    }
+
+    // Trailing solid pier after last opening
+    if (len - cursor > 0.04) {
+      const pw = len - cursor;
+      addBox(wg, pw, wallH, t, wallMat, cursor + pw / 2, wallH / 2, 0);
+    }
+
+    parent.add(wg);
+  };
+
+  // Helper to lay a horizontal rectangular slab with an optional exact stairwell opening
+  const addSlabWithOptionalCutout = (
+    group: THREE.Group,
+    width: number,
+    thickness: number,
+    depth: number,
+    mat: THREE.Material,
+    centerY: number,
+    centerZ: number,
+    cutout: boolean,
+    castShadow = true,
+    receiveShadow = true
+  ) => {
+    if (!cutout) {
+      addBox(group, width, thickness, depth, mat, 0, centerY, centerZ, castShadow, receiveShadow);
+      return;
+    }
+    const minX = -width / 2;
+    const maxX = width / 2;
+    const minZ = centerZ - depth / 2;
+    const maxZ = centerZ + depth / 2;
+    const cx1 = Math.max(minX + 0.1, cutX1);
+    const cx2 = Math.min(maxX - 0.1, cutX2);
+    const cz1 = Math.max(minZ + 0.1, cutZ1);
+    const cz2 = Math.min(maxZ - 0.1, cutZ2);
+    if (cx1 > minX) addBox(group, cx1 - minX, thickness, depth, mat, (minX + cx1) / 2, centerY, centerZ, castShadow, receiveShadow);
+    if (maxX > cx2) addBox(group, maxX - cx2, thickness, depth, mat, (cx2 + maxX) / 2, centerY, centerZ, castShadow, receiveShadow);
+    if (cz1 > minZ) addBox(group, cx2 - cx1, thickness, cz1 - minZ, mat, (cx1 + cx2) / 2, centerY, (minZ + cz1) / 2, castShadow, receiveShadow);
+    if (maxZ > cz2) addBox(group, cx2 - cx1, thickness, maxZ - cz2, mat, (cx1 + cx2) / 2, centerY, (cz2 + maxZ) / 2, castShadow, receiveShadow);
+  };
+
   // =========================================================================
   // 2. BUILD LEVEL 1 & LEVEL 2 SHELLS, PARTITIONS, GLAZING & FURNISHINGS
   // =========================================================================
@@ -1648,285 +1902,197 @@ export function buildFromBlueprint(
     const extW = isCantileverBalcony ? W + 1.1 : W + (isUpper ? 0.5 : 0.2);
     const extD = isCantileverBalcony ? D + 1.5 : D + (isUpper ? 0.5 : 0.2);
     const slabZ = isCantileverBalcony ? 0.55 : 0;
+    const useCutout = isUpper && hasVillaStair;
 
-    // Projecting architectural concrete eyebrow floor slab + bronze drip fascia + cedar soffit underside
-    addBox(group, extW, 0.24, extD, m.concrete, 0, floorY - 0.12, slabZ);
-    addBox(group, extW + 0.06, 0.11, 0.06, m.bronzeMetal, 0, floorY - 0.04, slabZ + extD / 2 + 0.02);
-    addBox(group, extW + 0.06, 0.11, 0.06, m.bronzeMetal, 0, floorY - 0.04, slabZ - extD / 2 - 0.02);
-    addBox(group, 0.06, 0.11, extD + 0.06, m.bronzeMetal, -extW / 2 - 0.02, floorY - 0.04, slabZ);
-    addBox(group, 0.06, 0.11, extD + 0.06, m.bronzeMetal, extW / 2 + 0.02, floorY - 0.04, slabZ);
+    // Tag structural slab & trim with Stage 2 (Structure & Slabs)
+    const structGroup = new THREE.Group();
+    structGroup.userData.brainStage = 2;
+    structGroup.userData.brainRole = 'structure';
+    group.add(structGroup);
+
+    // Projecting architectural concrete eyebrow floor slab (cut open cleanly around Level 2 stairwell!)
+    addSlabWithOptionalCutout(structGroup, extW, 0.24, extD, m.concrete, floorY - 0.12, slabZ, useCutout, true, true);
+    addBox(structGroup, extW + 0.06, 0.11, 0.06, m.bronzeMetal, 0, floorY - 0.04, slabZ + extD / 2 + 0.02);
+    addBox(structGroup, extW + 0.06, 0.11, 0.06, m.bronzeMetal, 0, floorY - 0.04, slabZ - extD / 2 - 0.02);
+    addBox(structGroup, 0.06, 0.11, extD + 0.06, m.bronzeMetal, -extW / 2 - 0.02, floorY - 0.04, slabZ);
+    addBox(structGroup, 0.06, 0.11, extD + 0.06, m.bronzeMetal, extW / 2 + 0.02, floorY - 0.04, slabZ);
+
+    // Render solved structural columns cleanly aligned to exterior corners & partition joins
+    const floorCols = spec.columns.filter((c) => c.level === (isUpper ? 2 : 1));
+    for (const col of floorCols) {
+      addBox(structGroup, col.sizeM, wallH, col.sizeM, m.concrete, col.x, floorY + wallH / 2, col.z, true, true);
+    }
+
+    const shellGroup = new THREE.Group();
+    shellGroup.userData.brainStage = 3;
+    shellGroup.userData.brainRole = 'exteriorShell';
+    group.add(shellGroup);
+
+    const interiorGroup = new THREE.Group();
+    interiorGroup.userData.brainStage = 4;
+    interiorGroup.userData.brainRole = 'interiorPartitions';
+    group.add(interiorGroup);
+
+    const furnishGroup = new THREE.Group();
+    furnishGroup.userData.brainStage = 5;
+    furnishGroup.userData.brainRole = 'furnishing';
+    group.add(furnishGroup);
 
     if (isUpper) {
-      // Warm timber soffit lining underneath the cantilevered upper overhang
-      addBox(group, extW - 0.2, 0.04, extD - 0.2, m.cedar, 0, floorY - 0.25, slabZ, false, true);
+      // Clean interior matte-white plaster ceiling (offset cleanly below slab bottom = floorY - 0.24!)
+      addSlabWithOptionalCutout(shellGroup, W - 0.28, 0.03, D - 0.28, m.plaster, floorY - 0.265, 0, useCutout, false, true);
+      // Warm cedar soffit STRICTLY on exterior cantilevered overhang strips (ZERO interior wood bleed or Z-fighting!)
+      const sMinX = -extW / 2 + 0.08;
+      const sMaxX = extW / 2 - 0.08;
+      const sMinZ = slabZ - extD / 2 + 0.08;
+      const sMaxZ = slabZ + extD / 2 - 0.08;
+      const iMinX = -(W - 0.28) / 2;
+      const iMaxX = (W - 0.28) / 2;
+      const iMinZ = -(D - 0.28) / 2;
+      const iMaxZ = (D - 0.28) / 2;
+      if (iMinX > sMinX) addBox(shellGroup, iMinX - sMinX, 0.03, sMaxZ - sMinZ, m.cedar, (sMinX + iMinX) / 2, floorY - 0.265, (sMinZ + sMaxZ) / 2, false, true);
+      if (sMaxX > iMaxX) addBox(shellGroup, sMaxX - iMaxX, 0.03, sMaxZ - sMinZ, m.cedar, (iMaxX + sMaxX) / 2, floorY - 0.265, (sMinZ + sMaxZ) / 2, false, true);
+      if (iMinZ > sMinZ) addBox(shellGroup, iMaxX - iMinX, 0.03, iMinZ - sMinZ, m.cedar, (iMinX + iMaxX) / 2, floorY - 0.265, (sMinZ + iMinZ) / 2, false, true);
+      if (sMaxZ > iMaxZ) addBox(shellGroup, iMaxX - iMinX, 0.03, sMaxZ - iMaxZ, m.cedar, (iMinX + iMaxX) / 2, floorY - 0.265, (iMaxZ + sMaxZ) / 2, false, true);
       // Recessed warm soffit downlights washing the terrace below
       const dlZ = slabZ + extD / 2 - 0.5;
-      addSoffitDownlights(group, m, [
-        [-halfW + 1.2, floorY - 0.275, dlZ],
-        [-halfW * 0.35, floorY - 0.275, dlZ],
-        [halfW * 0.35, floorY - 0.275, dlZ],
-        [halfW - 1.2, floorY - 0.275, dlZ],
+      addSoffitDownlights(shellGroup, m, [
+        [-halfW + 1.2, floorY - 0.285, dlZ],
+        [-halfW * 0.35, floorY - 0.285, dlZ],
+        [halfW * 0.35, floorY - 0.285, dlZ],
+        [halfW - 1.2, floorY - 0.285, dlZ],
       ]);
       // Slim black structural steel piloti columns supporting the deep cantilevered balcony
       if (isCantileverBalcony) {
         for (const px of [-halfW + 0.35, halfW - 0.35]) {
-          addBox(group, 0.14, wallH + 0.2, 0.14, m.matteBlackSteel, px, l1Y + (wallH + 0.2) / 2, halfD + 1.1);
+          addBox(structGroup, 0.14, wallH + 0.2, 0.14, m.matteBlackSteel, px, l1Y + (wallH + 0.2) / 2, halfD + 1.1);
         }
+      }
+      // Frameless glass guardrails around the 3 drop sides of the stairwell opening
+      // (West, East, North; South top stair arrival edge cutZ2 stays OPEN for +Z ascent!)
+      if (useCutout) {
+        addGlassBalustrade(interiorGroup, glazingObjects, m, { axis: 'x', x: (cutX1 + cutX2) / 2, yBottom: floorY, z: cutZ1, length: cutX2 - cutX1, height: 0.96 });
+        addGlassBalustrade(interiorGroup, glazingObjects, m, { axis: 'z', x: cutX1, yBottom: floorY, z: (cutZ1 + cutZ2) / 2, length: cutZ2 - cutZ1, height: 0.96 });
+        addGlassBalustrade(interiorGroup, glazingObjects, m, { axis: 'z', x: cutX2, yBottom: floorY, z: (cutZ1 + cutZ2) / 2, length: cutZ2 - cutZ1, height: 0.96 });
       }
     }
 
-    // Interior flooring + sleek dark recessed perimeter reveal baseboards
-    addBox(group, W - 0.36, 0.024, D - 0.36, floorMat, 0, floorY + 0.012, 0, false, true);
-    addBox(group, W - 0.42, 0.08, 0.04, m.matteBlackSteel, 0, floorY + 0.05, -halfD + 0.25, false, false);
-    addBox(group, 0.04, 0.08, D - 0.5, m.matteBlackSteel, -halfW + 0.25, floorY + 0.05, 0, false, false);
-    addBox(group, 0.04, 0.08, D - 0.5, m.matteBlackSteel, halfW - 0.25, floorY + 0.05, 0, false, false);
+    // Interior flooring (matching stairwell cutout) + sleek dark recessed perimeter reveal baseboards
+    addSlabWithOptionalCutout(structGroup, W - 0.36, 0.024, D - 0.36, floorMat, floorY + 0.012, 0, useCutout, false, true);
+    addBox(interiorGroup, W - 0.42, 0.08, 0.04, m.matteBlackSteel, 0, floorY + 0.05, -halfD + 0.25, false, false);
+    addBox(interiorGroup, 0.04, 0.08, D - 0.5, m.matteBlackSteel, -halfW + 0.25, floorY + 0.05, 0, false, false);
+    addBox(interiorGroup, 0.04, 0.08, D - 0.5, m.matteBlackSteel, halfW - 0.25, floorY + 0.05, 0, false, false);
 
-    // Determine room furnishing rectangles: honor imported CAD rectangles when present
-    const hasCustomRects = floorSpecs.some((s) => Array.isArray(s.cadRect) && s.cadRect.length === 4);
-    const rects: PartitionRect[] = hasCustomRects
-      ? floorSpecs.map((spec, idx) => {
-          if (spec.cadRect) {
-            const [x1, z1, x2, z2] = spec.cadRect;
-            return { spec, x1, z1, x2, z2 };
-          }
-          const fallback = layoutFloorRooms(floorSpecs, halfW, halfD)[idx];
-          return fallback ?? { spec, x1: -2, z1: -2, x2: 2, z2: 2 };
-        })
-      : layoutFloorRooms(floorSpecs, halfW, halfD);
+    // Pull exact solved rooms & wall segments from Canonical Building Spec
+    const lvlNum: 1 | 2 = isUpper ? 2 : 1;
+    const solvedRooms = spec.rooms.filter((r) => r.level === lvlNum);
+    const floorWalls = spec.walls.filter((w) => w.level === lvlNum);
+    const rects: PartitionRect[] = solvedRooms.map((sr) => ({
+      spec: {
+        id: sr.id,
+        name: sr.name,
+        shortLabel: sr.shortLabel,
+        level: sr.level,
+        type: sr.type,
+        description: sr.description,
+      },
+      x1: sr.x1,
+      z1: sr.z1,
+      x2: sr.x2,
+      z2: sr.z2,
+    }));
 
-    const floorWalls = (bp.cadWalls ?? []).filter((w) => (w.level ?? 1) === (isUpper ? 2 : 1));
-    const usingExactCadWalls = floorWalls.length > 0;
+    // Render EVERY canonical exterior wall, room-matched opening, interior partition & CAD wall
+    for (const seg of floorWalls) {
+      const targetGroup = seg.role === 'exterior' ? shellGroup : interiorGroup;
+      renderCanonicalWall(targetGroup, seg, floorY);
+    }
 
-    if (usingExactCadWalls) {
-      for (const seg of floorWalls) {
-        const dx = seg.x2 - seg.x1;
-        const dz = seg.z2 - seg.z1;
-        const len = Math.hypot(dx, dz);
-        if (len < 0.18) continue;
-        const t = seg.thickness ?? 0.16;
-        const isExteriorWall = t >= 0.2;
-        const mat = isExteriorWall ? extWallMat : m.plaster;
-        const wallMesh = addBox(
-          group,
-          len,
-          wallH,
-          t,
-          mat,
-          (seg.x1 + seg.x2) / 2,
-          midY,
-          (seg.z1 + seg.z2) / 2
-        );
-        wallMesh.rotation.y = -Math.atan2(dz, dx);
-      }
-
-      addGlassWall(group, glazingObjects, m, {
-        axis: 'x',
-        pos: halfD - 0.08,
-        start: -halfW * 0.45,
-        end: halfW * 0.45,
-        yBottom: floorY,
-        height: wallH * 0.96,
-        mullions: 4,
-        withHandles: true,
-        withTransom: true,
-      });
+    // Architectural exterior accents: cantilevered North entry portico canopy, sconces & louvers
+    if (!isUpper) {
+      addBox(shellGroup, 4.4, 0.22, 1.8, m.concrete, 0.15, floorY + 2.86, -halfD - 0.8);
+      addBox(shellGroup, 4.2, 0.04, 1.65, m.cedar, 0.15, floorY + 2.74, -halfD - 0.78, false, true);
+      addBox(shellGroup, 4.44, 0.08, 0.06, m.bronzeMetal, 0.15, floorY + 2.94, -halfD - 1.72);
+      addSoffitDownlights(shellGroup, m, [
+        [-0.9, floorY + 2.71, -halfD - 0.8],
+        [0.15, floorY + 2.71, -halfD - 0.8],
+        [1.2, floorY + 2.71, -halfD - 0.8],
+      ]);
+      addWallSconce(shellGroup, m, -1.65, floorY + 1.85, -halfD - 0.04, 'nz');
+      addWallSconce(shellGroup, m, 1.85, floorY + 1.85, -halfD - 0.04, 'nz');
+      addWallSconce(shellGroup, m, -halfW - 0.03, floorY + 1.95, halfD - 0.35, 'nx');
+      addWallSconce(shellGroup, m, halfW + 0.03, floorY + 1.95, halfD - 0.35, 'px');
+      addWallSconce(shellGroup, m, -halfW + 0.52, floorY + 1.95, halfD + 0.04, 'pz');
+      addWallSconce(shellGroup, m, halfW - 0.52, floorY + 1.95, halfD + 0.04, 'pz');
     } else {
-      // Articulated architectural wing piers & recessed glazing bays
-      // West facade with protruding board-formed concrete fin & vertical cedar louver screen
-      addBox(group, 0.28, wallH, D * 0.54, accentMat, -halfW + 0.12, midY, -D * 0.23);
-      addBox(group, 0.55, wallH + 0.04, 0.34, m.concrete, -halfW - 0.1, midY, 0.12);
-      addBox(group, 0.28, wallH, 0.68, accentMat, -halfW + 0.12, midY, halfD - 0.34);
-      addGlassWall(group, glazingObjects, m, {
+      addLouverScreen(shellGroup, m, {
         axis: 'z',
-        pos: -halfW + 0.12,
-        start: D * 0.04,
-        end: halfD - 0.68,
+        x: -halfW - 0.06,
         yBottom: floorY,
-        height: wallH,
-        mullions: 3,
-        withTransom: true,
+        z: D * 0.22,
+        length: Math.min(2.6, D * 0.28),
+        height: wallH - 0.08,
       });
-      if (isUpper) {
-        addLouverScreen(group, m, {
-          axis: 'z',
-          x: -halfW - 0.06,
-          yBottom: floorY,
-          z: D * 0.22,
-          length: D * 0.28,
-          height: wallH - 0.08,
-        });
-      }
-
-      // East facade with architectural reveal strip & corner curtain wall
-      addBox(group, 0.28, wallH, D * 0.56, extWallMat, halfW - 0.12, midY, -D * 0.22);
-      addBox(group, 0.06, 0.06, D * 0.54, m.bronzeMetal, halfW + 0.03, floorY + wallH * 0.45, -D * 0.22);
-      addBox(group, 0.52, wallH + 0.04, 0.32, m.concrete, halfW + 0.1, midY, 0.18);
-      addBox(group, 0.28, wallH, 0.68, accentMat, halfW - 0.12, midY, halfD - 0.34);
-      addGlassWall(group, glazingObjects, m, {
-        axis: 'z',
-        pos: halfW - 0.12,
-        start: D * 0.06,
-        end: halfD - 0.68,
-        yBottom: floorY,
-        height: wallH,
-        mullions: 3,
-        withTransom: true,
-      });
-
-      // Architectural exterior up-down sconces on side wing piers
-      addWallSconce(group, m, -halfW - 0.03, floorY + 1.95, halfD - 0.35, 'nx');
-      addWallSconce(group, m, halfW + 0.03, floorY + 1.95, halfD - 0.35, 'px');
-
-      // North street-arrival facade with deep recessed entry portico canopy & sidelight glass
-      if (!isUpper) {
-        addBox(group, W * 0.4, wallH, 0.28, extWallMat, -W * 0.3, midY, -halfD + 0.12);
-        addBox(group, W * 0.4, wallH, 0.28, extWallMat, W * 0.3, midY, -halfD + 0.12);
-        addBox(group, W * 0.22, wallH - 2.6, 0.28, accentMat, 0, floorY + 2.6 + (wallH - 2.6) / 2, -halfD + 0.12);
-        // Horizontal architectural shadow reveal bands across north plaster walls
-        addBox(group, W * 0.38, 0.04, 0.04, m.bronzeMetal, -W * 0.3, floorY + 1.35, -halfD - 0.03);
-        addBox(group, W * 0.38, 0.04, 0.04, m.bronzeMetal, W * 0.3, floorY + 1.35, -halfD - 0.03);
-
-        // Deep cantilevered entry portico canopy with cedar soffit & recessed lights
-        addBox(group, 4.4, 0.22, 1.8, m.concrete, 0.15, floorY + 2.86, -halfD - 0.8);
-        addBox(group, 4.2, 0.04, 1.65, m.cedar, 0.15, floorY + 2.74, -halfD - 0.78, false, true);
-        addBox(group, 4.44, 0.08, 0.06, m.bronzeMetal, 0.15, floorY + 2.94, -halfD - 1.72);
-        addSoffitDownlights(group, m, [
-          [-0.9, floorY + 2.71, -halfD - 0.8],
-          [0.15, floorY + 2.71, -halfD - 0.8],
-          [1.2, floorY + 2.71, -halfD - 0.8],
-        ]);
-        // Vertical architectural sconces flanking grand pivot entry door
-        addWallSconce(group, m, -1.65, floorY + 1.85, -halfD - 0.04, 'nz');
-        addWallSconce(group, m, 1.85, floorY + 1.85, -halfD - 0.04, 'nz');
-
-        // Pivoting wide walnut/cedar entry door + tall brushed brass pull handle + frosted sidelight
-        const door = new THREE.Group();
-        door.position.set(0.65, floorY, -halfD + 0.14);
-        door.rotation.y = 0.22;
-        addRoundedBox(door, 1.24, 2.58, 0.09, 0.012, m.cedar, -0.62, 1.29, 0);
-        addBox(door, 0.035, 1.65, 0.04, m.brushedBrass, -1.04, 1.25, -0.075);
-        addBox(door, 0.035, 1.65, 0.04, m.brushedBrass, -1.04, 1.25, 0.075);
-        group.add(door);
-        addGlassWall(group, glazingObjects, m, {
-          axis: 'x',
-          pos: -halfD + 0.14,
-          start: -W * 0.1,
-          end: -0.62,
-          yBottom: floorY,
-          height: 2.58,
-          mullions: 1,
-        });
-      } else {
-        addBox(group, W * 0.34, wallH, 0.28, extWallMat, -W * 0.33, midY, -halfD + 0.12);
-        addBox(group, W * 0.34, wallH, 0.28, extWallMat, W * 0.33, midY, -halfD + 0.12);
-        addBox(group, W * 0.32, 0.88, 0.28, extWallMat, 0, floorY + 0.44, -halfD + 0.12);
-        addGlassWall(group, glazingObjects, m, {
-          axis: 'x',
-          pos: -halfD + 0.12,
-          start: -W * 0.16,
-          end: W * 0.16,
-          yBottom: floorY + 0.88,
-          height: wallH - 0.88,
-          mullions: 3,
-          withTransom: true,
-        });
-        addLouverScreen(group, m, {
-          axis: 'x',
-          x: -W * 0.27,
-          yBottom: floorY + 0.1,
-          z: -halfD - 0.08,
-          length: W * 0.18,
-          height: wallH - 0.2,
-        });
-      }
-
-      // Grand South floor-to-ceiling sliding glazing framed by protruding concrete blade piers
-      addBox(group, 0.95, wallH, 0.28, accentMat, -halfW + 0.475, midY, halfD - 0.12);
-      addBox(group, 0.95, wallH, 0.28, accentMat, halfW - 0.475, midY, halfD - 0.12);
-      addBox(group, 0.28, wallH + 0.08, 0.52, m.concrete, -halfW + 0.12, midY, halfD + 0.12);
-      addBox(group, 0.28, wallH + 0.08, 0.52, m.concrete, halfW - 0.12, midY, halfD + 0.12);
-      addWallSconce(group, m, -halfW + 0.52, floorY + 1.95, halfD + 0.04, 'pz');
-      addWallSconce(group, m, halfW - 0.52, floorY + 1.95, halfD + 0.04, 'pz');
-      addGlassWall(group, glazingObjects, m, {
+      addLouverScreen(shellGroup, m, {
         axis: 'x',
-        pos: halfD - 0.12,
-        start: -halfW + 0.95,
-        end: halfW - 0.95,
-        yBottom: floorY,
-        height: wallH,
-        mullions: Math.max(4, Math.round(W / 2.2)),
-        withHandles: true,
-        withTransom: true,
-        withCurtains: true,
+        x: -W * 0.27,
+        yBottom: floorY + 0.1,
+        z: -halfD - 0.08,
+        length: Math.min(2.4, W * 0.18),
+        height: wallH - 0.2,
       });
+      addWallSconce(shellGroup, m, -halfW - 0.03, floorY + 1.95, halfD - 0.35, 'nx');
+      addWallSconce(shellGroup, m, halfW + 0.03, floorY + 1.95, halfD - 0.35, 'px');
     }
 
     // Upper balcony wrap-around glass balustrade w/ aluminum shoe & oak handrail
     if (isCantileverBalcony) {
       const bz = slabZ + extD / 2 - 0.08;
-      addGlassBalustrade(group, glazingObjects, m, {
+      addGlassBalustrade(shellGroup, glazingObjects, m, {
         axis: 'x',
         x: 0,
         yBottom: floorY,
         z: bz,
         length: extW - 0.18,
       });
-      addGlassBalustrade(group, glazingObjects, m, {
+      addGlassBalustrade(shellGroup, glazingObjects, m, {
         axis: 'z',
         x: -extW / 2 + 0.08,
         yBottom: floorY,
         z: slabZ + (extD / 2 - halfD) * 0.5 + 0.1,
         length: extD - halfD * 2 + 0.4,
       });
-      addGlassBalustrade(group, glazingObjects, m, {
+      addGlassBalustrade(shellGroup, glazingObjects, m, {
         axis: 'z',
         x: extW / 2 - 0.08,
         yBottom: floorY,
         z: slabZ + (extD / 2 - halfD) * 0.5 + 0.1,
         length: extD - halfD * 2 + 0.4,
       });
-      // Exterior balcony lounge chairs
       const bc = createLoungeChair(m);
       bc.scale.setScalar(0.85);
       bc.position.set(halfW * 0.45, floorY + 0.02, halfD + 0.42);
       bc.rotation.y = Math.PI * 0.82;
-      group.add(bc);
+      furnishGroup.add(bc);
       furnitureObjects.push(bc);
     }
 
-    // Interior partition walls w/ doorway gaps between adjacent rooms
-    const drawn = new Set<string>();
+    // Furnish every solved room zone & tag each room group for Stage 6 Box3 verification + auto-repair!
     rects.forEach((r) => {
-      if (!usingExactCadWalls) {
-        if (Math.abs(r.z1 - (-halfD + 0.24)) > 0.2) {
-          const key = `H:${r.x1.toFixed(1)}:${r.x2.toFixed(1)}:${r.z1.toFixed(1)}`;
-          if (!drawn.has(key)) {
-            drawn.add(key);
-            const len = r.x2 - r.x1;
-            if (len > 1.8) {
-              addBox(group, len * 0.42, wallH, 0.14, intWallMat, r.x1 + len * 0.21, midY, r.z1);
-              addBox(group, len * 0.34, wallH, 0.14, intWallMat, r.x2 - len * 0.17, midY, r.z1);
-            }
-          }
-        }
-        if (Math.abs(r.x2 - (halfW - 0.24)) > 0.2) {
-          const key = `V:${r.x2.toFixed(1)}:${r.z1.toFixed(1)}:${r.z2.toFixed(1)}`;
-          if (!drawn.has(key)) {
-            drawn.add(key);
-            const len = r.z2 - r.z1;
-            if (len > 1.8) {
-              addBox(group, 0.14, wallH, len * 0.44, intWallMat, r.x2, midY, r.z1 + len * 0.22);
-              addBox(group, 0.14, wallH, len * 0.28, intWallMat, r.x2, midY, r.z2 - len * 0.14);
-            }
-          }
-        }
+      const beforeLen = furnitureObjects.length;
+      furnishRoom(furnishGroup, furnitureObjects, m, r, floorY, wallH);
+      const added = furnitureObjects[beforeLen];
+      if (added) {
+        added.userData.isRoomGroup = true;
+        added.userData.roomId = r.spec.id;
+        added.userData.level = r.spec.level;
+        added.userData.brainStage = 5;
       }
-
-      furnishRoom(group, furnitureObjects, m, r, floorY, wallH);
 
       const pl = new THREE.PointLight(0xffd29a, 14, 13, 1.6);
       pl.position.set((r.x1 + r.x2) / 2, floorY + wallH - 0.55, (r.z1 + r.z2) / 2);
-      group.add(pl);
+      pl.userData.brainStage = 5;
+      furnishGroup.add(pl);
       interiorPointLights.push(pl);
     });
 
@@ -1939,19 +2105,33 @@ export function buildFromBlueprint(
   const l1Rects = buildFloorShell(level1Group, l1Y, l1Specs, false);
   const l2Rects = bp.stories === 2 ? buildFloorShell(level2Group, l2Y, l2Specs, true) : [];
 
-  // Floating oak staircase with LED tread strips & frameless glass balustrade
-  if (bp.stories === 2) {
-    addLuxuryStaircase(level1Group, glazingObjects, m, {
-      startX: -1.7,
+  // Floating oak staircase along +Z east of North entry door inside exact stairwell cutout
+  if (hasVillaStair) {
+    const stairGroup = new THREE.Group();
+    stairGroup.userData.brainStage = 4;
+    stairGroup.userData.brainRole = 'stairCore';
+    addLuxuryStaircase(stairGroup, glazingObjects, m, {
+      axis: stairPlan.axis,
+      startX: stairPlan.startX,
       startY: l1Y,
       endY: l2Y,
-      z: -halfD + 1.15,
-      runLength: 3.4,
-      width: 1.16,
+      z: stairPlan.startZ,
+      runLength: stairPlan.runLength,
+      width: stairPlan.width,
+      railSide: 1,
     });
+    level1Group.add(stairGroup);
   } else {
     level2Group.visible = false;
   }
+
+  // Tag roof & site groups for clean progressive stage reveal
+  roofGroup.userData.brainStage = 3;
+  siteGroup.traverse((child) => {
+    if (child !== siteGroup && child.userData.brainStage === undefined) {
+      child.userData.brainStage = 5;
+    }
+  });
 
   // =========================================================================
   // 3. HIGH-CRAFT ARCHITECTURAL ROOF ASSEMBLY (FLAT / GABLE / SHED)
@@ -1961,7 +2141,40 @@ export function buildFromBlueprint(
   if (bp.roofType === 'flat') {
     const parapetH = 0.52;
     const parapetT = 0.24;
-    // Recessed gravel roof deck slab + cedar soffit underside (cut cleanly open for skylight when enabled)
+    // Helper to split roof underside into matte-white interior plaster + exterior-only cedar eaves
+    const addRoofCeilingAndEaves = (hasSkylight: boolean, skX = 0, skW = 0, skD = 0) => {
+      const iw = W - 0.28;
+      const id = D - 0.28;
+      const cy = roofBaseY - 0.025;
+      if (hasSkylight) {
+        const iMinX = -iw / 2;
+        const iMaxX = iw / 2;
+        const iMinZ = -id / 2;
+        const iMaxZ = id / 2;
+        const sx1 = Math.max(iMinX + 0.1, skX - skW / 2);
+        const sx2 = Math.min(iMaxX - 0.1, skX + skW / 2);
+        const sz1 = Math.max(iMinZ + 0.1, -skD / 2);
+        const sz2 = Math.min(iMaxZ - 0.1, skD / 2);
+        if (sx1 > iMinX) addBox(roofGroup, sx1 - iMinX, 0.03, id, m.plaster, (iMinX + sx1) / 2, cy, 0, false, true);
+        if (iMaxX > sx2) addBox(roofGroup, iMaxX - sx2, 0.03, id, m.plaster, (sx2 + iMaxX) / 2, cy, 0, false, true);
+        if (sz1 > iMinZ) addBox(roofGroup, sx2 - sx1, 0.03, sz1 - iMinZ, m.plaster, (sx1 + sx2) / 2, cy, (iMinZ + sz1) / 2, false, true);
+        if (iMaxZ > sz2) addBox(roofGroup, sx2 - sx1, 0.03, iMaxZ - sz2, m.plaster, (sx1 + sx2) / 2, cy, (sz2 + iMaxZ) / 2, false, true);
+      } else {
+        addBox(roofGroup, iw, 0.03, id, m.plaster, 0, cy, 0, false, true);
+      }
+      const ew = (rw - 0.16 - iw) / 2;
+      const ed = (rd - 0.16 - id) / 2;
+      if (ew > 0.05) {
+        addBox(roofGroup, ew, 0.03, rd - 0.16, m.cedar, -(iw / 2 + ew / 2), cy, 0, false, true);
+        addBox(roofGroup, ew, 0.03, rd - 0.16, m.cedar, iw / 2 + ew / 2, cy, 0, false, true);
+      }
+      if (ed > 0.05) {
+        addBox(roofGroup, iw, 0.03, ed, m.cedar, 0, cy, -(id / 2 + ed / 2), false, true);
+        addBox(roofGroup, iw, 0.03, ed, m.cedar, 0, cy, id / 2 + ed / 2, false, true);
+      }
+    };
+
+    // Recessed gravel roof deck slab + plaster interior ceiling + exterior-only cedar eaves
     if (bp.features.hasSkylight) {
       const skW = 3.8;
       const skD = 3.2;
@@ -1973,13 +2186,10 @@ export function buildFromBlueprint(
       addBox(roofGroup, rightW, 0.28, rd, roofMat, rw / 2 - rightW / 2, roofBaseY + 0.14, 0);
       addBox(roofGroup, skW, 0.28, backD, roofMat, skX, roofBaseY + 0.14, -(rd + skD) / 4);
       addBox(roofGroup, skW, 0.28, backD, roofMat, skX, roofBaseY + 0.14, (rd + skD) / 4);
-      addBox(roofGroup, Math.max(0.2, leftW - 0.1), 0.04, rd - 0.18, m.cedar, -rw / 2 + leftW / 2, roofBaseY - 0.01, 0, false, true);
-      addBox(roofGroup, Math.max(0.2, rightW - 0.1), 0.04, rd - 0.18, m.cedar, rw / 2 - rightW / 2, roofBaseY - 0.01, 0, false, true);
-      addBox(roofGroup, skW, 0.04, Math.max(0.2, backD - 0.1), m.cedar, skX, roofBaseY - 0.01, -(rd + skD) / 4, false, true);
-      addBox(roofGroup, skW, 0.04, Math.max(0.2, backD - 0.1), m.cedar, skX, roofBaseY - 0.01, (rd + skD) / 4, false, true);
+      addRoofCeilingAndEaves(true, skX, skW, skD);
     } else {
       addBox(roofGroup, rw, 0.28, rd, roofMat, 0, roofBaseY + 0.14, 0);
-      addBox(roofGroup, rw - 0.18, 0.04, rd - 0.18, m.cedar, 0, roofBaseY - 0.01, 0, false, true);
+      addRoofCeilingAndEaves(false);
     }
     addSoffitDownlights(roofGroup, m, [
       [-halfW + 1.4, roofBaseY - 0.03, halfD + 0.85],
@@ -2045,8 +2255,23 @@ export function buildFromBlueprint(
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     roofGroup.add(mesh);
-    // Warm cedar-lined overhanging soffit eaves + recessed eave lights
-    addBox(roofGroup, rw, 0.06, rd, m.cedar, 0, roofBaseY - 0.02, 0, false, true);
+    // Interior matte-white plaster ceiling + warm cedar eaves strictly outside walls
+    {
+      const iw = W - 0.28;
+      const id = D - 0.28;
+      const cy = roofBaseY - 0.04;
+      addBox(roofGroup, iw, 0.03, id, m.plaster, 0, cy, 0, false, true);
+      const ew = (rw - iw) / 2;
+      const ed = (rd - id) / 2;
+      if (ew > 0.05) {
+        addBox(roofGroup, ew, 0.035, rd, m.cedar, -(iw / 2 + ew / 2), cy, 0, false, true);
+        addBox(roofGroup, ew, 0.035, rd, m.cedar, iw / 2 + ew / 2, cy, 0, false, true);
+      }
+      if (ed > 0.05) {
+        addBox(roofGroup, iw, 0.035, ed, m.cedar, 0, cy, -(id / 2 + ed / 2), false, true);
+        addBox(roofGroup, iw, 0.035, ed, m.cedar, 0, cy, id / 2 + ed / 2, false, true);
+      }
+    }
     addSoffitDownlights(roofGroup, m, [
       [-halfW + 0.8, roofBaseY - 0.055, halfD + 0.65],
       [halfW - 0.8, roofBaseY - 0.055, halfD + 0.65],
@@ -2237,6 +2462,9 @@ export function buildFromBlueprint(
     proxyMat.dispose();
   };
 
+  // Stage 6: Run real Three.js Box3 geometry verification & auto-repair!
+  const verificationReport = verifyAndRepairScene(root, spec, furnitureObjects);
+
   return {
     model: {
       root,
@@ -2256,5 +2484,7 @@ export function buildFromBlueprint(
     totalAreaSqm: level1Area + level2Area,
     level1Area,
     level2Area,
+    canonicalSpec: spec,
+    verificationReport,
   };
 }

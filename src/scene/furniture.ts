@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { ArchitecturalMaterials } from './materials';
+import { createRealisticPlanterPlant, createRealisticTree } from './vegetation';
 
 function rbox(
   w: number,
@@ -565,78 +566,15 @@ export function createPlanter(m: ArchitecturalMaterials, scale = 1): THREE.Group
   const g = new THREE.Group();
   g.add(cyl(0.24 * scale, 0.19 * scale, 0.46 * scale, 16, m.ceramicDark, 0, 0.23 * scale, 0));
   g.add(cyl(0.21 * scale, 0.21 * scale, 0.04 * scale, 16, m.soil, 0, 0.45 * scale, 0));
-  g.add(cyl(0.02 * scale, 0.028 * scale, 0.48 * scale, 8, m.trunk, 0, 0.68 * scale, 0));
-  const leaves: Array<[number, number, number, number]> = [
-    [0, 1.02, 0, 0.22],
-    [0.14, 0.9, 0.08, 0.17],
-    [-0.14, 0.88, -0.06, 0.18],
-    [0.04, 0.86, -0.14, 0.15],
-  ];
-  for (const [lx, ly, lz, lr] of leaves) {
-    const lf = new THREE.Mesh(new THREE.DodecahedronGeometry(lr * scale, 1), m.foliage);
-    lf.position.set(lx * scale, ly * scale, lz * scale);
-    lf.scale.set(1, 0.8, 1);
-    lf.castShadow = true;
-    g.add(lf);
-  }
+  // Realistic woody stems + arching alpha-cutout botanical leaf-spray cards
+  g.add(createRealisticPlanterPlant(m, scale));
   return g;
 }
 
 export function createArchitecturalTree(m: ArchitecturalMaterials, height = 5.4, seed = 1): THREE.Group {
-  const g = new THREE.Group();
-  const s = height / 5.2;
-  const trunkH = height * 0.45;
-  // Slightly flared trunk base + upper stem
-  g.add(cyl(0.11 * s, 0.24 * s, trunkH, 10, m.trunk, 0, trunkH / 2, 0));
-  // 5 organic spreading main & secondary limbs
-  for (let b = 0; b < 5; b++) {
-    const ang = (b * Math.PI * 2) / 5 + seed * 0.65;
-    const len = height * (0.28 + (b % 2) * 0.08);
-    const tilt = 0.48 + (b % 3) * 0.1;
-    const limb = cyl(
-      0.032 * s,
-      0.075 * s,
-      len,
-      7,
-      m.trunk,
-      Math.cos(ang) * len * 0.28,
-      trunkH * (0.86 + (b % 2) * 0.08),
-      Math.sin(ang) * len * 0.28
-    );
-    limb.rotation.z = -Math.cos(ang) * tilt;
-    limb.rotation.x = Math.sin(ang) * tilt;
-    g.add(limb);
-  }
-  // Multi-tiered lush foliage clusters with subtle sunlit hue shifts
-  const canopyDefs: Array<[number, number, number, number, number]> = [
-    [0, trunkH + 1.15, 0, 1.38, 0.8],
-    [0.92, trunkH + 0.68, 0.52, 0.98, 0.7],
-    [-0.86, trunkH + 0.76, 0.56, 0.94, 0.74],
-    [0.28, trunkH + 0.64, -0.88, 1.02, 0.72],
-    [-0.68, trunkH + 1.38, -0.24, 0.88, 0.72],
-    [0.58, trunkH + 1.52, -0.14, 0.78, 0.68],
-    [-0.28, trunkH + 1.68, 0.46, 0.72, 0.66],
-    [0.72, trunkH + 1.12, -0.58, 0.74, 0.68],
-    [-0.88, trunkH + 0.95, -0.56, 0.68, 0.72],
-    [0.05, trunkH + 0.85, 0.96, 0.76, 0.68],
-  ];
-  for (let i = 0; i < canopyDefs.length; i++) {
-    const [cx, cy, cz, r, sy] = canopyDefs[i];
-    const puffMat = m.foliage.clone();
-    puffMat.color.offsetHSL(
-      ((i + seed) % 3 - 1) * 0.018,
-      (i % 2 === 0 ? 0.03 : -0.02),
-      cy > trunkH + 1.2 ? 0.045 : -0.025
-    );
-    const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(r * s, 1), puffMat);
-    puff.position.set(cx * s, cy * s * 0.94, cz * s);
-    puff.scale.set(1.08, sy, 1.04);
-    puff.rotation.set(seed * 0.5 + i, i * 0.9, 0);
-    puff.castShadow = true;
-    puff.receiveShadow = true;
-    g.add(puff);
-  }
-  return g;
+  const speciesList = ['oak', 'maple', 'olive'] as const;
+  const species = speciesList[Math.abs(Math.floor(seed)) % speciesList.length];
+  return createRealisticTree(m, { height, species, seed });
 }
 
 export function createPoolLounger(m: ArchitecturalMaterials): THREE.Group {

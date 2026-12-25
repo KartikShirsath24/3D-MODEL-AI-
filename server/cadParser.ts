@@ -78,6 +78,30 @@ export interface CadParseResult {
     roomCount: number;
     detectedUnits: string;
   };
+  planAnalysis: {
+    scaleStatus: 'explicit' | 'inferred' | 'missing';
+    detectedUnits: string;
+    wallThicknessExteriorM: number;
+    wallThicknessInteriorM: number;
+    elements: {
+      doors: number;
+      windows: number;
+      columns: number;
+      beams: number;
+      staircases: number;
+      balconies: number;
+    };
+    roomDimensions: Array<{
+      name: string;
+      level: 1 | 2;
+      type: RoomFunctionType;
+      widthM?: number;
+      depthM?: number;
+      areaSqm?: number;
+    }>;
+    clarificationsNeeded: string[];
+    notes?: string;
+  };
 }
 
 export interface CadParseOptions {
@@ -194,11 +218,23 @@ function detectScale(rawW: number, rawD: number): { scale: number; units: string
   return { scale: 1.0, units: 'm' };
 }
 
+function dxfInsUnitsToMeta(insUnits: number | null): { scale: number; units: string; explicit: boolean } | null {
+  switch (insUnits) {
+    case 1: return { scale: 0.0254, units: 'in', explicit: true };
+    case 2: return { scale: 0.3048, units: 'ft', explicit: true };
+    case 4: return { scale: 0.001, units: 'mm', explicit: true };
+    case 5: return { scale: 0.01, units: 'cm', explicit: true };
+    case 6: return { scale: 1.0, units: 'm', explicit: true };
+    default: return null;
+  }
+}
+
 function finalizeGeometry(
   format: 'DXF' | 'SVG',
   rawSegments: RawSegment[],
   rawLabels: RawLabel[],
-  opts: CadParseOptions
+  opts: CadParseOptions,
+  insUnits: number | null = null
 ): CadParseResult {
   if (rawSegments.length === 0) {
     throw new Error(`No drawable wall lines or shapes were found in this ${format} file.`);
@@ -229,7 +265,20 @@ function finalizeGeometry(
     throw new Error(`The ${format} drawing bounds appear empty or degenerate.`);
   }
 
-  const detected = format === 'DXF' ? detectScale(rawW, rawD) : { scale: 1, units: 'vector' };
+  // Detect architectural element layers from raw CAD linework
+  const doorSegs = rawSegments.filter((s) => /(door|a-door|opening|swing)/i.test(s.layer));
+  const winSegs = rawSegments.filter((s) => /(win|glaz|a-glaz|fenestration)/i.test(s.layer));
+  const colSegs = rawSegments.filter((s) => /(col|pillar|struct-col|s-col)/i.test(s.layer));
+  const beamSegs = rawSegments.filter((s) => /(beam|s-beam|lintel)/i.test(s.layer));
+  const stairSegs = rawSegments.filter((s) => /(stair|step|riser|a-stair)/i.test(s.layer));
+  const balcSegs = rawSegments.filter((s) => /(balc|terrace|deck|veranda)/i.test(s.layer));
+
+  const headerUnit = format === 'DXF' ? dxfInsUnitsToMeta(insUnits) : null;
+  const detected =
+    headerUnit ??
+    (format === 'DXF'
+      ? { ...detectScale(rawW, rawD), explicit: false }
+      : { scale: 1, units: 'vector', explicit: false });
   let scaledW = rawW * detected.scale;
   let scaledD = rawD * detected.scale;
 
@@ -398,6 +447,33 @@ function finalizeGeometry(
     rooms.push(...upperRooms.slice(0, Math.max(0, 10 - rooms.length)));
   }
 
+  const clarificationsNeeded: string[] = [];
+  if (!detected.explicit) {
+    clarificationsNeeded.push(
+      `Drawing units were not declared in the ${format} file (assumed "${detected.units}"). Confirm real-world scale before fabrication.`
+    );
+  }
+  if (fitFactor !== 1) {
+    clarificationsNeeded.push(
+      `Plan bounds (${scaledW.toFixed(1)} × ${scaledD.toFixed(1)} m) were scaled to fit the preview lot (${footprintWidth} × ${footprintDepth} m). Use Blender Studio export for exact unscaled dimensions.`
+    );
+  }
+  if (rawLabels.length === 0) {
+    clarificationsNeeded.push(
+      'No room labels were detected in the CAD file; default room assignments were proposed.'
+    );
+  }
+  if (doorSegs.length === 0 || winSegs.length === 0) {
+    clarificationsNeeded.push(
+      'Dedicated door/window CAD layers were not separated (e.g. A-DOOR / A-GLAZ). Verify opening swings and sill heights in Blender.'
+    );
+  }
+  if (opts.stories == null) {
+    clarificationsNeeded.push(
+      'Confirm total building levels (single-story vs. multi-story) and structural floor-to-floor height.'
+    );
+  }
+
   return {
     name: baseNameFromFile(opts.fileName),
     tagline: `Imported ${format} Plan · ${cadWalls.length} Walls`,
@@ -429,6 +505,34 @@ function finalizeGeometry(
       roomCount: rooms.length,
       detectedUnits: `${detected.units}${fitFactor !== 1 ? ' (fit)' : ''}`,
     },
+    planAnalysis: {
+      scaleStatus: detected.explicit ? 'explicit' : 'inferred',
+      detectedUnits: detected.units,
+      wallThicknessExteriorM: 0.22,
+      wallThicknessInteriorM: 0.14,
+      elements: {
+        doors: Math.max(rooms.length, Math.round(doorSegs.length / 2)),
+        windows: Math.max(0, Math.round(winSegs.length / 2)),
+        columns: Math.round(colSegs.length / 4),
+        beams: beamSegs.length,
+        staircases: stairSegs.length > 0 ? Math.max(1, Math.round(stairSegs.length / 8)) : stories === 2 ? 1 : 0,
+        balconies: balcSegs.length > 0 ? Math.max(1, Math.round(balcSegs.length / 4)) : stories === 2 ? 1 : 0,
+      },
+      roomDimensions: rooms.map((r) => ({
+        name: r.name,
+        level: r.level,
+        type: r.type,
+        ...(r.cadRect
+          ? {
+              widthM: Math.round((r.cadRect[2] - r.cadRect[0]) * 10) / 10,
+              depthM: Math.round((r.cadRect[3] - r.cadRect[1]) * 10) / 10,
+              areaSqm: Math.round((r.cadRect[2] - r.cadRect[0]) * (r.cadRect[3] - r.cadRect[1]) * 10) / 10,
+            }
+          : {}),
+      })),
+      clarificationsNeeded,
+      notes: `${format} vector parser extracted ${cadWalls.length} walls across ${chosen.length} source segments.`,
+    },
   };
 }
 
@@ -444,6 +548,9 @@ export function parseDxfToBlueprint(text: string, opts: CadParseOptions): CadPar
     pairs.push([code, rawLines[i + 1].trim()]);
   }
 
+  let inHeader = false;
+  let lastHeaderVar = '';
+  let insUnits: number | null = null;
   let inEntities = false;
   let entityType = '';
   let layer = '0';
@@ -493,6 +600,23 @@ export function parseDxfToBlueprint(text: string, opts: CadParseOptions): CadPar
 
   for (let i = 0; i < pairs.length; i++) {
     const [code, val] = pairs[i];
+    if (code === 2 && val === 'HEADER') {
+      inHeader = true;
+      continue;
+    }
+    if (code === 0 && val === 'ENDSEC' && inHeader) {
+      inHeader = false;
+      continue;
+    }
+    if (inHeader) {
+      if (code === 9) {
+        lastHeaderVar = val;
+      } else if (lastHeaderVar === '$INSUNITS' && code === 70) {
+        const parsed = Number(val);
+        if (Number.isFinite(parsed)) insUnits = parsed;
+      }
+      continue;
+    }
     if (code === 2 && val === 'ENTITIES') {
       inEntities = true;
       continue;
@@ -560,7 +684,7 @@ export function parseDxfToBlueprint(text: string, opts: CadParseOptions): CadPar
   }
   flushEntity();
 
-  return finalizeGeometry('DXF', segments, labels, opts);
+  return finalizeGeometry('DXF', segments, labels, opts, insUnits);
 }
 
 function getAttr(tag: string, name: string): string | null {

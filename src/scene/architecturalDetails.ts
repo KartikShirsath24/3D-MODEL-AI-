@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { ArchitecturalMaterials } from './materials';
+import { createRealisticShrub, createRealisticTree } from './vegetation';
 
 export function addDetailBox(
   parent: THREE.Object3D,
@@ -390,73 +391,116 @@ export function addLuxuryStaircase(
     z: number;
     runLength?: number;
     width?: number;
+    axis?: 'x' | 'z';
+    railSide?: 1 | -1;
   }
 ) {
   const g = new THREE.Group();
+  const axis = opts.axis ?? 'x';
+  const railSide = opts.railSide ?? 1;
   const runLength = opts.runLength ?? 3.4;
   const width = opts.width ?? 1.18;
-  const steps = 16;
   const totalRise = opts.endY - opts.startY;
+  const steps = Math.max(14, Math.min(18, Math.round(totalRise / 0.21)));
   const rise = totalRise / steps;
   const treadDepth = runLength / steps;
   const diag = Math.hypot(runLength, totalRise);
   const angle = Math.atan2(totalRise, runLength);
 
+  // Build in local coordinates where stair always climbs along +X from x=0 to x=runLength,
+  // centered on local z=0, then rotate into world X or Z orientation.
+  const local = new THREE.Group();
+  local.position.set(opts.startX, opts.startY, opts.z);
+  if (axis === 'z') {
+    // Rotating local +X by -Math.PI/2 maps (+x, 0, +z) -> (+z, 0, +x) so +X runs along world +Z!
+    local.rotation.y = -Math.PI / 2;
+  }
+
   for (let i = 0; i < steps; i++) {
-    const tx = opts.startX + (i + 0.5) * treadDepth;
-    const ty = opts.startY + (i + 1) * rise - 0.035;
-    addRoundedBox(g, treadDepth + 0.055, 0.068, width, 0.012, m.oakFurniture, tx, ty, opts.z);
+    const tx = (i + 0.5) * treadDepth;
+    const treadTopY = (i + 1) * rise;
+    const ty = treadTopY - 0.032;
+    // Solid wide oak tread
+    addRoundedBox(local, treadDepth + 0.055, 0.064, width, 0.011, m.oakFurniture, tx, ty, 0);
     // Warm recessed LED strip beneath nosing
     if (i % 2 === 0) {
-      addDetailBox(g, 0.02, 0.012, width * 0.78, m.emissiveWarm, tx - treadDepth / 2 + 0.01, ty - 0.036, opts.z, false, false);
+      addDetailBox(local, 0.02, 0.012, width * 0.78, m.emissiveWarm, tx - treadDepth / 2 + 0.01, ty - 0.034, 0, false, false);
+    }
+    // Solid vertical steel saddle risers connecting every tread directly into twin stringers (zero floating treads!)
+    const stringerCenterY = (tx / runLength) * totalRise - 0.14;
+    const bracketH = Math.max(0.08, treadTopY - 0.064 - (stringerCenterY - 0.02));
+    for (const sz of [-width * 0.28, width * 0.28]) {
+      addDetailBox(local, 0.055, bracketH, 0.048, m.matteBlackSteel, tx, stringerCenterY - 0.02 + bracketH / 2, sz);
     }
   }
 
-  // Twin slim steel mono-stringers
-  for (const sz of [opts.z - width * 0.28, opts.z + width * 0.28]) {
+  // Twin slim steel mono-stringers pinned flush from lower floor to upper slab edge
+  for (const sz of [-width * 0.28, width * 0.28]) {
     const sp = addDetailBox(
-      g,
+      local,
       diag,
-      0.13,
-      0.065,
+      0.15,
+      0.068,
       m.matteBlackSteel,
-      opts.startX + runLength / 2,
-      (opts.startY + opts.endY) / 2 - 0.14,
+      runLength / 2,
+      totalRise / 2 - 0.14,
       sz
     );
     sp.rotation.z = angle;
   }
 
-  // Diagonal frameless glass guardrail + oak handrail on front side
-  const railZ = opts.z + width / 2 + 0.03;
-  const glassRail = addDetailBox(
-    g,
-    diag,
-    0.92,
-    0.02,
-    m.glassRailing,
-    opts.startX + runLength / 2,
-    (opts.startY + opts.endY) / 2 + 0.44,
-    railZ,
-    false,
-    false
-  );
-  glassRail.rotation.z = angle;
+  // Solid base anchor plate at floor & top header beam at upper landing
+  addDetailBox(local, 0.16, 0.024, width * 0.78, m.matteBlackSteel, 0.08, 0.012, 0);
+  addDetailBox(local, 0.12, 0.16, width * 0.86, m.matteBlackSteel, runLength - 0.04, totalRise - 0.09, 0);
+
+  // Exact vertical-clipped parallelogram glass balustrade (NEVER pokes through ceiling or below floor!)
+  const railZ = railSide * (width / 2 + 0.03);
+  const railH = 0.92;
+  const glassShape = new THREE.Shape();
+  glassShape.moveTo(0.06, 0.04);
+  glassShape.lineTo(runLength - 0.04, totalRise - 0.02);
+  glassShape.lineTo(runLength - 0.04, totalRise + railH);
+  glassShape.lineTo(0.06, railH + 0.04);
+  glassShape.closePath();
+
+  const glassGeo = new THREE.ExtrudeGeometry(glassShape, {
+    depth: 0.02,
+    bevelEnabled: false,
+  });
+  glassGeo.translate(0, 0, -0.01);
+  const glassRail = new THREE.Mesh(glassGeo, m.glassRailing);
+  glassRail.position.z = railZ;
   glassRail.renderOrder = 2;
+  local.add(glassRail);
   glazingList.push(glassRail);
 
+  // Matte-black steel glass-clamp standoff spigots along stringer edge
+  for (let i = 0; i <= 4; i++) {
+    const t = 0.08 + (i / 4) * 0.84;
+    const sx = t * runLength;
+    const sy = t * totalRise - 0.02;
+    addDetailBox(local, 0.045, 0.09, 0.052, m.matteBlackSteel, sx, sy, railZ);
+  }
+
+  // Continuous sloped oak handrail spanning cleanly between bottom newel and top landing edge
+  const handLen = Math.hypot(runLength - 0.1, totalRise);
   const handRail = addDetailBox(
-    g,
-    diag + 0.1,
-    0.045,
-    0.055,
+    local,
+    handLen,
+    0.048,
+    0.058,
     m.oakFurniture,
-    opts.startX + runLength / 2,
-    (opts.startY + opts.endY) / 2 + 0.91,
+    runLength / 2 + 0.01,
+    totalRise / 2 + railH + 0.03,
     railZ
   );
   handRail.rotation.z = angle;
 
+  // Vertical slim steel end posts capping the glass guardrail cleanly
+  addDetailBox(local, 0.038, railH + 0.04, 0.044, m.matteBlackSteel, 0.06, (railH + 0.04) / 2, railZ);
+  addDetailBox(local, 0.038, railH + 0.06, 0.044, m.matteBlackSteel, runLength - 0.04, totalRise + railH / 2, railZ);
+
+  g.add(local);
   parent.add(g);
 }
 
@@ -532,17 +576,19 @@ export function addHedgeBed(
   z: number,
   w: number,
   d: number,
-  seed = 1
+  seed = 1,
+  hasFlowers = false
 ) {
   const g = new THREE.Group();
   g.position.set(x, 0, z);
 
-  // Architectural stone curbing
-  addDetailBox(g, w, 0.24, d, m.concrete, 0, 0.12, 0);
+  // Architectural basalt & concrete curbing with subtle cap overhang
+  addDetailBox(g, w, 0.22, d, m.concrete, 0, 0.11, 0);
+  addDetailBox(g, w + 0.05, 0.04, d + 0.05, m.basaltPlinth, 0, 0.23, 0, false, true);
   // Dark mulch bed recessed slightly
-  addDetailBox(g, w - 0.18, 0.06, d - 0.18, m.soil, 0, 0.23, 0, false, true);
+  addDetailBox(g, w - 0.18, 0.06, d - 0.18, m.soil, 0, 0.235, 0, false, true);
 
-  // Organic layered boxwood & ornamental grass tufts
+  // Layered alpha-cutout botanical shrubs & optional flowering perennial clusters
   const isLongX = w >= d;
   const span = isLongX ? w - 0.55 : d - 0.55;
   const count = Math.max(2, Math.round(span / 0.72));
@@ -550,14 +596,13 @@ export function addHedgeBed(
     const t = count === 1 ? 0 : -0.5 + i / (count - 1);
     const px = isLongX ? t * span : ((i % 2) * 2 - 1) * (w * 0.12);
     const pz = isLongX ? ((i % 2) * 2 - 1) * (d * 0.12) : t * span;
-    const r = 0.34 + ((i + seed) % 3) * 0.08;
-    const shrubMat = m.foliage.clone();
-    shrubMat.color.offsetHSL(((i + seed) % 3 - 1) * 0.02, 0, ((i % 2) * 0.04) - 0.01);
-    const shrub = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), shrubMat);
-    shrub.position.set(px, 0.24 + r * 0.62, pz);
-    shrub.scale.set(1.05, 0.76, 1.02);
-    shrub.castShadow = true;
-    shrub.receiveShadow = true;
+    const r = 0.36 + ((i + seed) % 3) * 0.08;
+    const shrub = createRealisticShrub(m, {
+      radius: r,
+      seed: seed * 11 + i,
+      hasFlowers: hasFlowers && i % 2 === 0,
+    });
+    shrub.position.set(px, 0.24, pz);
     g.add(shrub);
   }
 
@@ -940,46 +985,15 @@ function addUrbanStreetTree(
   addDetailBox(tg, 0.08, 0.038, 1.46, m.concrete, 0.77, 0.019, 0, false, true);
   addDetailBox(tg, 0.08, 0.038, 1.46, m.concrete, -0.77, 0.019, 0, false, true);
 
-  const h = 4.6 + (seed % 3) * 0.85;
-  const trunk = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.11, 0.21, h * 0.56, 8),
-    m.trunk
-  );
-  trunk.position.set(0, h * 0.28, 0);
-  trunk.castShadow = true;
-  tg.add(trunk);
-
-  // Forked secondary limbs for organic silhouette
-  for (let b = 0; b < 3; b++) {
-    const ba = (b * Math.PI * 2) / 3 + seed * 0.7;
-    const limb = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.045, 0.08, 1.25, 6),
-      m.trunk
-    );
-    limb.position.set(Math.cos(ba) * 0.32, h * 0.54, Math.sin(ba) * 0.32);
-    limb.rotation.z = -Math.cos(ba) * 0.52;
-    limb.rotation.x = Math.sin(ba) * 0.52;
-    tg.add(limb);
-  }
-
-  // Multi-cluster layered canopy puffs
-  const puffs: Array<[number, number, number, number]> = [
-    [0, h * 0.78, 0, 1.45],
-    [0.95, h * 0.66, 0.55, 1.02],
-    [-0.92, h * 0.69, 0.62, 0.98],
-    [0.65, h * 0.71, -0.88, 1.04],
-    [-0.78, h * 0.64, -0.72, 0.92],
-  ];
-  for (let i = 0; i < puffs.length; i++) {
-    const [px, py, pz, r] = puffs[i];
-    const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), m.foliage);
-    puff.scale.set(1.08, 0.78, 1.02);
-    puff.position.set(px, py, pz);
-    puff.rotation.set(seed * 0.3 + i, i * 1.1, seed * 0.2);
-    puff.castShadow = true;
-    puff.receiveShadow = true;
-    tg.add(puff);
-  }
+  const h = 4.9 + (seed % 3) * 0.85;
+  const speciesList = ['oak', 'maple', 'olive'] as const;
+  const streetTree = createRealisticTree(m, {
+    height: h,
+    species: speciesList[Math.abs(seed) % speciesList.length],
+    seed: seed + 50,
+    leafDensity: 0.62,
+  });
+  tg.add(streetTree);
 
   parent.add(tg);
 }
@@ -1277,4 +1291,345 @@ export function addSkylineBackdrop(
   }
 
   parent.add(g);
+}
+
+/**
+ * Architectural tropical feather palm tree with ringed gently curved trunk
+ * and arching layered fronds matching luxury podium landscaping.
+ */
+export function createPalmTree(
+  m: ArchitecturalMaterials,
+  height = 6.2,
+  seed = 1,
+  localMaterials?: THREE.Material[]
+): THREE.Group {
+  const g = new THREE.Group();
+  const sRand = (n: number) => {
+    const x = Math.sin(seed * 127.1 + n * 311.7) * 43758.5453;
+    return x - Math.floor(x);
+  };
+
+  const trunkMat = m.walnut.clone();
+  trunkMat.color.set('#7a6551');
+  const frondMat = new THREE.MeshStandardMaterial({
+    color: 0x3b6332,
+    roughness: 0.78,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+  const frondBrightMat = new THREE.MeshStandardMaterial({
+    color: 0x4f7d3d,
+    roughness: 0.74,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+  if (localMaterials) {
+    localMaterials.push(trunkMat, frondMat, frondBrightMat);
+  }
+
+  // Ringed gently curving trunk built from stacked tapered segments
+  const segs = 10;
+  const leanX = (sRand(1) - 0.5) * 0.65;
+  const leanZ = (sRand(2) - 0.5) * 0.65;
+  let cx = 0;
+  let cz = 0;
+  const segH = height / segs;
+  for (let i = 0; i < segs; i++) {
+    const t = i / segs;
+    const rBot = 0.2 - t * 0.09;
+    const rTop = 0.19 - (t + 1 / segs) * 0.09;
+    const seg = new THREE.Mesh(
+      new THREE.CylinderGeometry(Math.max(0.08, rTop), Math.max(0.09, rBot), segH * 1.08, 9),
+      trunkMat
+    );
+    const nx = leanX * Math.pow(t, 1.5);
+    const nz = leanZ * Math.pow(t, 1.5);
+    seg.position.set(nx, i * segH + segH / 2, nz);
+    seg.rotation.z = -leanX * 0.14 * t;
+    seg.rotation.x = leanZ * 0.14 * t;
+    seg.castShadow = true;
+    seg.receiveShadow = true;
+    g.add(seg);
+    cx = nx;
+    cz = nz;
+  }
+
+  // Crown cluster of arching pinnate fronds
+  const crown = new THREE.Group();
+  crown.position.set(cx, height * 0.98, cz);
+  const frondCount = 11;
+  for (let i = 0; i < frondCount; i++) {
+    const angle = (i / frondCount) * Math.PI * 2 + sRand(i + 5) * 0.35;
+    const upperTier = i % 3 === 0;
+    const fLen = 2.15 + sRand(i + 17) * 0.55;
+    const fg = new THREE.Group();
+    fg.rotation.y = angle;
+
+    // 4 curving blade segments forming an authentic drooping palm arch
+    let px = 0;
+    let py = 0;
+    for (let k = 0; k < 4; k++) {
+      const kt = k / 3;
+      const segLen = fLen / 3.8;
+      const bladeW = 0.42 * (1 - kt * 0.55) + 0.08;
+      const pitch = upperTier
+        ? -0.45 + kt * 1.05
+        : -0.15 + kt * 1.25;
+      const mat = (i + k) % 2 === 0 ? frondMat : frondBrightMat;
+      const blade = new THREE.Mesh(
+        new THREE.BoxGeometry(bladeW, 0.025, segLen * 1.15),
+        mat
+      );
+      const midZ = px + Math.cos(pitch) * (segLen * 0.5);
+      const midY = py - Math.sin(pitch) * (segLen * 0.5);
+      blade.position.set(0, midY, midZ);
+      blade.rotation.x = pitch;
+      blade.castShadow = true;
+      fg.add(blade);
+      px += Math.cos(pitch) * segLen;
+      py -= Math.sin(pitch) * segLen;
+    }
+    crown.add(fg);
+  }
+  g.add(crown);
+  return g;
+}
+
+/**
+ * Adds a sleek vertical embossed bronze architectural signage blade with crisp
+ * vertical lettering (e.g. "ATELIER") flanking a luxury residential tower wing.
+ */
+export function addVerticalTowerSignage(
+  parent: THREE.Object3D,
+  text: string,
+  x: number,
+  yBottom: number,
+  z: number,
+  height: number,
+  width: number,
+  localMaterials: THREE.Material[],
+  localTextures: THREE.Texture[]
+) {
+  const letters = text.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12).split('');
+  if (letters.length === 0) return;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 1024;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  // Matte architectural bronze background
+  ctx.fillStyle = '#5c4b3d';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle vertical border hairline trim
+  ctx.strokeStyle = 'rgba(242, 224, 192, 0.45)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(18, 18, canvas.width - 36, canvas.height - 36);
+
+  // Crisp stacked architectural typography
+  ctx.fillStyle = '#f4efe4';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const stepY = (canvas.height - 160) / letters.length;
+  const fontSize = Math.min(82, Math.floor(stepY * 0.72));
+  ctx.font = `600 ${fontSize}px Inter, system-ui, sans-serif`;
+
+  letters.forEach((ch, idx) => {
+    const cy = 80 + stepY * (idx + 0.5);
+    ctx.fillText(ch, canvas.width / 2, cy);
+  });
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  localTextures.push(tex);
+
+  const plaqueMat = new THREE.MeshStandardMaterial({
+    map: tex,
+    roughness: 0.48,
+    metalness: 0.28,
+  });
+  localMaterials.push(plaqueMat);
+
+  // Solid recessed backing fin + crisp front face
+  addDetailBox(parent, width, height, 0.14, plaqueMat, x, yBottom + height / 2, z, true, true);
+}
+
+/**
+ * Architectural rainwater drainage assembly: roof parapet scupper flange, collector
+ * hopper box, vertical downspout pipe, wall mounting collar straps every ~1.6m,
+ * bottom angled splash diverter shoe, and river-gravel splash pad.
+ */
+export function addRainwaterDownspout(
+  parent: THREE.Object3D,
+  m: ArchitecturalMaterials,
+  opts: {
+    x: number;
+    z: number;
+    yBottom: number;
+    yTop: number;
+    facing: 'px' | 'nx' | 'pz' | 'nz';
+  }
+) {
+  const { x, z, yBottom, yTop, facing } = opts;
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  const rotY =
+    facing === 'px' ? Math.PI / 2 : facing === 'nx' ? -Math.PI / 2 : facing === 'nz' ? Math.PI : 0;
+  g.rotation.y = rotY;
+
+  const pipeH = Math.max(0.8, yTop - yBottom - 0.18);
+  const offsetZ = 0.08;
+
+  // Parapet scupper flange & collar
+  addDetailBox(g, 0.22, 0.16, 0.08, m.drainMetal, 0, yTop - 0.06, 0.02);
+  // Tapered collector hopper box
+  addDetailBox(g, 0.24, 0.22, 0.18, m.drainMetal, 0, yTop - 0.2, offsetZ + 0.02);
+  addDetailBox(g, 0.16, 0.08, 0.12, m.drainMetal, 0, yTop - 0.34, offsetZ + 0.01);
+
+  // Vertical square-profile architectural downspout pipe
+  const pipe = addDetailBox(g, 0.085, pipeH, 0.085, m.drainMetal, 0, yBottom + pipeH / 2 + 0.08, offsetZ);
+  pipe.castShadow = true;
+
+  // Wall mounting collar straps spaced every ~1.6m
+  const strapCount = Math.max(2, Math.floor(pipeH / 1.55));
+  for (let i = 0; i <= strapCount; i++) {
+    const sy = yBottom + 0.45 + (i * (pipeH - 0.65)) / Math.max(1, strapCount);
+    addDetailBox(g, 0.12, 0.038, 0.11, m.matteBlackSteel, 0, sy, offsetZ - 0.015);
+    addDetailBox(g, 0.16, 0.038, 0.02, m.matteBlackSteel, 0, sy, 0.01);
+  }
+
+  // Bottom angled diverter shoe + recessed gravel splash pad
+  const shoe = addDetailBox(g, 0.09, 0.12, 0.22, m.drainMetal, 0, yBottom + 0.12, offsetZ + 0.07);
+  shoe.rotation.x = 0.42;
+  addDetailBox(g, 0.38, 0.04, 0.44, m.basaltPlinth, 0, yBottom + 0.02, offsetZ + 0.18, false, true);
+  addDetailBox(g, 0.3, 0.03, 0.36, m.roofMembrane, 0, yBottom + 0.045, offsetZ + 0.18, false, true);
+
+  parent.add(g);
+}
+
+/**
+ * Honed dark basalt stone water-table plinth with crisp drip-bevel cap protecting
+ * the base of exterior plaster and concrete walls above terrace & lawn grade.
+ */
+export function addExteriorPlinthBase(
+  parent: THREE.Object3D,
+  m: ArchitecturalMaterials,
+  opts: {
+    axis: 'x' | 'z';
+    pos: number;
+    start: number;
+    end: number;
+    yBottom: number;
+    height?: number;
+    thickness?: number;
+    outwardSign?: 1 | -1;
+  }
+) {
+  const { axis, pos, start, end, yBottom, height = 0.34, thickness = 0.065, outwardSign = 1 } = opts;
+  const len = Math.abs(end - start);
+  if (len < 0.1) return;
+  const mid = (start + end) / 2;
+  const offset = pos + outwardSign * (0.12 + thickness / 2);
+
+  if (axis === 'x') {
+    addDetailBox(parent, len, height, thickness, m.basaltPlinth, mid, yBottom + height / 2, offset);
+    // Slight beveled drip cap ledge casting a crisp shadow line
+    addDetailBox(parent, len + 0.02, 0.028, thickness + 0.022, m.bronzeMetal, mid, yBottom + height + 0.014, offset + outwardSign * 0.01);
+  } else {
+    addDetailBox(parent, thickness, height, len, m.basaltPlinth, offset, yBottom + height / 2, mid);
+    addDetailBox(parent, thickness + 0.022, 0.028, len + 0.02, m.bronzeMetal, offset + outwardSign * 0.01, yBottom + height + 0.014, mid);
+  }
+}
+
+/**
+ * Paired structural stainless-steel tension tie-rods & wall clevis anchor plates
+ * supporting cantilevered entrance canopies, plus an optional threshold trench drain grate.
+ */
+export function addCanopyTieRods(
+  parent: THREE.Object3D,
+  m: ArchitecturalMaterials,
+  opts: {
+    xPositions: number[];
+    yCanopy: number;
+    zCanopy: number;
+    yWallAnchor: number;
+    zWall: number;
+    includeTrenchDrain?: boolean;
+    drainCenterX?: number;
+    drainWidth?: number;
+    drainY?: number;
+  }
+) {
+  const {
+    xPositions,
+    yCanopy,
+    zCanopy,
+    yWallAnchor,
+    zWall,
+    includeTrenchDrain = true,
+    drainCenterX = 0.45,
+    drainWidth = 2.6,
+    drainY = 0.08,
+  } = opts;
+
+  for (const x of xPositions) {
+    const a = new THREE.Vector3(x, yCanopy, zCanopy);
+    const b = new THREE.Vector3(x, yWallAnchor, zWall);
+    const dir = new THREE.Vector3().subVectors(b, a);
+    const len = Math.max(0.1, dir.length());
+
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, len, 10), m.chrome);
+    rod.position.copy(a).add(b).multiplyScalar(0.5);
+    rod.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+    rod.castShadow = true;
+    parent.add(rod);
+
+    // Wall anchor clevis plate & canopy lug
+    addDetailBox(parent, 0.12, 0.12, 0.03, m.matteBlackSteel, x, yWallAnchor, zWall + (zCanopy < zWall ? -0.015 : 0.015));
+    addDetailBox(parent, 0.08, 0.06, 0.1, m.matteBlackSteel, x, yCanopy + 0.02, zCanopy);
+  }
+
+  if (includeTrenchDrain) {
+    const dz = zWall + (zCanopy < zWall ? -0.45 : 0.45);
+    // Dark recessed drainage channel
+    addDetailBox(parent, drainWidth, 0.022, 0.16, m.matteBlackSteel, drainCenterX, drainY, dz, false, true);
+    // Linear slotted brushed-metal drain grate bars
+    const bars = Math.max(6, Math.round(drainWidth / 0.12));
+    for (let i = 0; i < bars; i++) {
+      const bx = drainCenterX - drainWidth / 2 + 0.06 + (i * (drainWidth - 0.12)) / Math.max(1, bars - 1);
+      addDetailBox(parent, 0.025, 0.026, 0.135, m.drainMetal, bx, drainY + 0.008, dz, false, true);
+    }
+  }
+}
+
+/**
+ * Standing-seam expansion joint flashings dividing continuous metal roof parapet copings
+ * into realistic fabricated sheet-metal segments.
+ */
+export function addParapetCopingJoints(
+  parent: THREE.Object3D,
+  m: ArchitecturalMaterials,
+  opts: {
+    axis: 'x' | 'z';
+    pos: number;
+    start: number;
+    end: number;
+    yTop: number;
+    spacing?: number;
+  }
+) {
+  const { axis, pos, start, end, yTop, spacing = 2.8 } = opts;
+  const span = Math.abs(end - start);
+  const count = Math.max(2, Math.floor(span / spacing));
+  for (let i = 1; i < count; i++) {
+    const c = start + ((end - start) * i) / count;
+    if (axis === 'x') {
+      addDetailBox(parent, 0.045, 0.102, 0.365, m.matteBlackSteel, c, yTop, pos, false, true);
+    } else {
+      addDetailBox(parent, 0.365, 0.102, 0.045, m.matteBlackSteel, pos, yTop, c, false, true);
+    }
+  }
 }

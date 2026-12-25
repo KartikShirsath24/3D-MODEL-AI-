@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { ArchitecturalMaterials } from './materials';
 import { createArchitecturalTree } from './furniture';
+import { createRealisticShrub, createRealisticTree } from './vegetation';
 
 export interface NeighborhoodAssembly {
   group: THREE.Group;
@@ -98,56 +99,17 @@ function makeDrivewayPaverTexture(): THREE.CanvasTexture {
 }
 
 function createCypressTree(m: ArchitecturalMaterials, height = 6.2): THREE.Group {
-  const g = new THREE.Group();
-  const trunkH = height * 0.16;
-  const tr = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.1, 0.14, trunkH, 8),
-    m.trunk
-  );
-  tr.position.y = trunkH / 2;
-  tr.castShadow = true;
-  g.add(tr);
-
-  // Stacked tapered foliage tiers for natural Mediterranean cypress silhouette
-  const tiers = [
-    [0.72, 2.2, 0.28],
-    [0.64, 2.0, 0.5],
-    [0.48, 1.8, 0.7],
-    [0.28, 1.3, 0.87],
-  ];
-  for (let i = 0; i < tiers.length; i++) {
-    const [r, h, frac] = tiers[i];
-    const coneMat = m.foliage.clone();
-    coneMat.color.offsetHSL(-0.01 + i * 0.004, -0.05, -0.08 + i * 0.02);
-    const cone = new THREE.Mesh(
-      new THREE.ConeGeometry(r * (height / 6.2), h * (height / 6.2), 9),
-      coneMat
-    );
-    cone.position.y = height * frac;
-    cone.castShadow = true;
-    cone.receiveShadow = true;
-    g.add(cone);
-  }
-  return g;
+  return createRealisticTree(m, { height, species: 'cypress', seed: Math.round(height * 13), leafDensity: 0.78 });
 }
 
 function createShrubCluster(m: ArchitecturalMaterials, count = 3, scale = 1): THREE.Group {
   const g = new THREE.Group();
   for (let i = 0; i < count; i++) {
     const a = (i * Math.PI * 2) / count;
-    const rad = (0.48 + (i % 2) * 0.14) * scale;
-    const sm = m.foliage.clone();
-    sm.color.offsetHSL(i * 0.01, -0.04, (i % 2 === 0 ? 0.02 : -0.03));
-    const bush = new THREE.Mesh(new THREE.IcosahedronGeometry(rad, 1), sm);
-    bush.position.set(
-      Math.cos(a) * 0.45 * scale,
-      rad * 0.62,
-      Math.sin(a) * 0.4 * scale
-    );
-    bush.scale.set(1.15, 0.78, 1.0);
-    bush.castShadow = true;
-    bush.receiveShadow = true;
-    g.add(bush);
+    const rad = (0.46 + (i % 2) * 0.14) * scale;
+    const shrub = createRealisticShrub(m, { radius: rad, seed: i + 1, hasFlowers: i % 2 === 0 });
+    shrub.position.set(Math.cos(a) * 0.45 * scale, 0, Math.sin(a) * 0.4 * scale);
+    g.add(shrub);
   }
   return g;
 }

@@ -5,6 +5,7 @@ export interface ArchitecturalMaterials {
   plaster: THREE.MeshStandardMaterial;
   plasterDark: THREE.MeshStandardMaterial;
   concrete: THREE.MeshStandardMaterial;
+  basaltPlinth: THREE.MeshStandardMaterial;
   roofMembrane: THREE.MeshStandardMaterial;
   travertine: THREE.MeshStandardMaterial;
   cedar: THREE.MeshStandardMaterial;
@@ -14,6 +15,7 @@ export interface ArchitecturalMaterials {
   marble: THREE.MeshPhysicalMaterial;
   bathTile: THREE.MeshStandardMaterial;
   bronzeMetal: THREE.MeshStandardMaterial;
+  drainMetal: THREE.MeshStandardMaterial;
   matteBlackSteel: THREE.MeshStandardMaterial;
   brushedBrass: THREE.MeshPhysicalMaterial;
   chrome: THREE.MeshStandardMaterial;
@@ -34,6 +36,11 @@ export interface ArchitecturalMaterials {
   lawnOuter: THREE.MeshStandardMaterial;
   soil: THREE.MeshStandardMaterial;
   foliage: THREE.MeshStandardMaterial;
+  leafBroadMat: THREE.MeshStandardMaterial;
+  leafOliveMat: THREE.MeshStandardMaterial;
+  leafCypressMat: THREE.MeshStandardMaterial;
+  flowerCoralMat: THREE.MeshStandardMaterial;
+  flowerIvoryMat: THREE.MeshStandardMaterial;
   trunk: THREE.MeshStandardMaterial;
   poolTile: THREE.MeshPhysicalMaterial;
   poolWater: THREE.MeshPhysicalMaterial;
@@ -92,12 +99,26 @@ export function createArchitecturalMaterials(
     new THREE.MeshStandardMaterial({
       map: tex.concreteColor,
       normalMap: tex.concreteNormal,
-      normalScale: new THREE.Vector2(0.95, 0.95),
+      normalScale: new THREE.Vector2(1.18, 1.18),
       roughnessMap: tex.concreteRough,
-      color: 0xd0d0cc,
+      color: 0xd8d5ce,
       roughness: 1.0,
-      metalness: 0.03,
-      envMapIntensity: 0.55,
+      metalness: 0.02,
+      envMapIntensity: 0.58,
+    })
+  );
+
+  // Dark honed basalt stone water-table plinth separating walls from lawn/terrace
+  const basaltPlinth = reg(
+    new THREE.MeshStandardMaterial({
+      map: tex.basaltColor,
+      normalMap: tex.basaltNormal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: tex.basaltRough,
+      color: 0xc2c5ca,
+      roughness: 1.0,
+      metalness: 0.04,
+      envMapIntensity: 0.62,
     })
   );
 
@@ -142,17 +163,19 @@ export function createArchitecturalMaterials(
     })
   );
 
-  // Wide-plank European oak flooring (satin matte oiled finish)
+  // Wide-plank European oak flooring (satin matte oiled finish w/ gentle sheen)
   const oakFloor = reg(
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshPhysicalMaterial({
       map: tex.oakColor,
       normalMap: tex.oakNormal,
-      normalScale: new THREE.Vector2(0.75, 0.75),
+      normalScale: new THREE.Vector2(0.92, 0.92),
       roughnessMap: tex.oakRough,
-      color: 0xf5ebde,
+      color: 0xf6ece0,
       roughness: 1.0,
       metalness: 0.02,
-      envMapIntensity: 0.7,
+      clearcoat: 0.16,
+      clearcoatRoughness: 0.42,
+      envMapIntensity: 0.85,
     })
   );
 
@@ -160,40 +183,42 @@ export function createArchitecturalMaterials(
     new THREE.MeshStandardMaterial({
       map: tex.oakColor,
       normalMap: tex.oakNormal,
-      normalScale: new THREE.Vector2(0.45, 0.45),
+      normalScale: new THREE.Vector2(0.58, 0.58),
       roughnessMap: tex.oakRough,
       color: 0xe6caa8,
       roughness: 1.0,
       metalness: 0.02,
-      envMapIntensity: 0.68,
+      envMapIntensity: 0.72,
     })
   );
 
   // Rich straight-grain American walnut cabinetry
   const walnut = reg(
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshPhysicalMaterial({
       map: tex.walnutColor,
       normalMap: tex.walnutNormal,
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      normalScale: new THREE.Vector2(0.68, 0.68),
       roughnessMap: tex.walnutRough,
-      color: 0xdccac0,
+      color: 0xe0cdc2,
       roughness: 1.0,
-      metalness: 0.04,
-      envMapIntensity: 0.72,
+      metalness: 0.03,
+      clearcoat: 0.28,
+      clearcoatRoughness: 0.34,
+      envMapIntensity: 0.82,
     })
   );
 
-  // Polished Calacatta Gold Marble with crisp clearcoat reflections
+  // Polished Calacatta Gold Marble with crisp clearcoat sky/light reflections
   const marble = reg(
     new THREE.MeshPhysicalMaterial({
       map: tex.marbleColor,
       roughnessMap: tex.marbleRough,
       color: 0xffffff,
       roughness: 1.0,
-      metalness: 0.03,
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.12,
-      envMapIntensity: 1.05,
+      metalness: 0.02,
+      clearcoat: 0.82,
+      clearcoatRoughness: 0.09,
+      envMapIntensity: 1.25,
     })
   );
 
@@ -211,16 +236,29 @@ export function createArchitecturalMaterials(
     })
   );
 
-  // Brushed dark bronze anodized aluminum mullions & fascia
+  // Brushed warm anodized bronze aluminum mullions, door frames & fascia
   const bronzeMetal = reg(
     new THREE.MeshStandardMaterial({
-      color: 0x2a2723,
+      color: 0x4e453b,
       normalMap: tex.metalBrushNormal,
       normalScale: new THREE.Vector2(0.28, 0.28),
       roughnessMap: tex.metalBrushRough,
-      roughness: 1.0,
-      metalness: 0.88,
-      envMapIntensity: 1.15,
+      roughness: 0.78,
+      metalness: 0.86,
+      envMapIntensity: 1.25,
+    })
+  );
+
+  // Weathered dark architectural zinc/bronze for rainwater downspouts, hoppers & scuppers
+  const drainMetal = reg(
+    new THREE.MeshStandardMaterial({
+      color: 0x35373a,
+      normalMap: tex.metalBrushNormal,
+      normalScale: new THREE.Vector2(0.35, 0.35),
+      roughnessMap: tex.metalBrushRough,
+      roughness: 0.88,
+      metalness: 0.82,
+      envMapIntensity: 1.05,
     })
   );
 
@@ -258,34 +296,37 @@ export function createArchitecturalMaterials(
     })
   );
 
-  // Architectural low-iron glazing
+  // Architectural low-iron glazing reflecting actual procedural sky & clouds
   const glass = reg(
     new THREE.MeshPhysicalMaterial({
-      color: 0xd2e4e8,
-      roughness: 0.04,
-      metalness: 0.02,
+      color: 0xcbe0e6,
+      roughness: 0.025,
+      metalness: 0.08,
+      ior: 1.52,
       transparent: true,
-      opacity: isSoftwareGl ? 0.23 : 0.2,
+      opacity: isSoftwareGl ? 0.25 : 0.29,
       depthWrite: false,
       side: THREE.DoubleSide,
-      reflectivity: 0.95,
+      reflectivity: 1.0,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      envMapIntensity: 1.4,
+      clearcoatRoughness: 0.02,
+      envMapIntensity: 2.15,
     })
   );
 
   const glassRailing = reg(
     new THREE.MeshPhysicalMaterial({
-      color: 0xd8eaef,
-      roughness: 0.06,
-      metalness: 0.04,
+      color: 0xd4e9f0,
+      roughness: 0.04,
+      metalness: 0.06,
+      ior: 1.52,
       transparent: true,
-      opacity: 0.26,
+      opacity: 0.3,
       depthWrite: false,
       side: THREE.DoubleSide,
-      clearcoat: 0.9,
-      envMapIntensity: 1.25,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.03,
+      envMapIntensity: 1.75,
     })
   );
 
@@ -434,25 +475,29 @@ export function createArchitecturalMaterials(
     })
   );
 
-  // Architectural landscaped lawn
+  // Architectural landscaped lawn w/ crisp blade normal relief & varied tone
   const grass = reg(
     new THREE.MeshStandardMaterial({
       map: tex.grassColor,
       normalMap: tex.grassNormal,
-      normalScale: new THREE.Vector2(0.75, 0.75),
-      color: 0xe6e8dc,
-      roughness: 0.96,
+      normalScale: new THREE.Vector2(1.1, 1.1),
+      color: 0xdfe4d2,
+      roughness: 0.94,
       metalness: 0.0,
-      envMapIntensity: 0.35,
+      envMapIntensity: 0.32,
     })
   );
 
+  // Textured outer horizon turf (eliminates flat single-color green disc!)
   const lawnOuter = reg(
     new THREE.MeshStandardMaterial({
-      color: 0x566844,
-      roughness: 0.98,
+      map: tex.grassColor,
+      normalMap: tex.grassNormal,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      color: 0xaab594,
+      roughness: 0.97,
       metalness: 0.0,
-      envMapIntensity: 0.25,
+      envMapIntensity: 0.26,
     })
   );
 
@@ -475,6 +520,68 @@ export function createArchitecturalMaterials(
       roughness: 0.82,
       metalness: 0.0,
       envMapIntensity: 0.42,
+    })
+  );
+
+  // Alpha-cutout botanical leaf-spray materials for instanced branching trees & shrubs
+  // Note: intentionally omit vertexColors so Three.js InstancedMesh instanceColor modulates cleanly
+  const leafBroadMat = reg(
+    new THREE.MeshStandardMaterial({
+      map: tex.leafSprigBroad,
+      alphaTest: 0.42,
+      side: THREE.DoubleSide,
+      color: 0xffffff,
+      roughness: 0.72,
+      metalness: 0.0,
+      envMapIntensity: 0.55,
+    })
+  );
+
+  const leafOliveMat = reg(
+    new THREE.MeshStandardMaterial({
+      map: tex.leafSprigOlive,
+      alphaTest: 0.42,
+      side: THREE.DoubleSide,
+      color: 0xffffff,
+      roughness: 0.78,
+      metalness: 0.0,
+      envMapIntensity: 0.52,
+    })
+  );
+
+  const leafCypressMat = reg(
+    new THREE.MeshStandardMaterial({
+      map: tex.leafSprigCypress,
+      alphaTest: 0.42,
+      side: THREE.DoubleSide,
+      color: 0xffffff,
+      roughness: 0.82,
+      metalness: 0.0,
+      envMapIntensity: 0.44,
+    })
+  );
+
+  const flowerCoralMat = reg(
+    new THREE.MeshStandardMaterial({
+      map: tex.flowerClusterCoral,
+      alphaTest: 0.4,
+      side: THREE.DoubleSide,
+      color: 0xffffff,
+      roughness: 0.82,
+      metalness: 0.0,
+      envMapIntensity: 0.5,
+    })
+  );
+
+  const flowerIvoryMat = reg(
+    new THREE.MeshStandardMaterial({
+      map: tex.flowerClusterIvory,
+      alphaTest: 0.4,
+      side: THREE.DoubleSide,
+      color: 0xffffff,
+      roughness: 0.82,
+      metalness: 0.0,
+      envMapIntensity: 0.52,
     })
   );
 
@@ -504,20 +611,21 @@ export function createArchitecturalMaterials(
     })
   );
 
-  // Shimmering animated water surface
+  // Shimmering animated water surface reflecting sky & clouds crisply
   const poolWater = reg(
     new THREE.MeshPhysicalMaterial({
-      color: 0x3ea6b8,
+      color: 0x2c97ac,
       normalMap: tex.waterNormal,
-      normalScale: new THREE.Vector2(0.38, 0.38),
-      roughness: 0.05,
-      metalness: 0.05,
+      normalScale: new THREE.Vector2(0.46, 0.46),
+      roughness: 0.035,
+      metalness: 0.08,
+      ior: 1.333,
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.72,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
+      clearcoatRoughness: 0.02,
       depthWrite: false,
-      envMapIntensity: 1.5,
+      envMapIntensity: 2.05,
     })
   );
 
@@ -600,6 +708,7 @@ export function createArchitecturalMaterials(
     plaster,
     plasterDark,
     concrete,
+    basaltPlinth,
     roofMembrane,
     travertine,
     cedar,
@@ -609,6 +718,7 @@ export function createArchitecturalMaterials(
     marble,
     bathTile,
     bronzeMetal,
+    drainMetal,
     matteBlackSteel,
     brushedBrass,
     chrome,
@@ -629,6 +739,11 @@ export function createArchitecturalMaterials(
     lawnOuter,
     soil,
     foliage,
+    leafBroadMat,
+    leafOliveMat,
+    leafCypressMat,
+    flowerCoralMat,
+    flowerIvoryMat,
     trunk,
     poolTile,
     poolWater,

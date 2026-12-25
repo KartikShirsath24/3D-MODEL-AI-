@@ -201,13 +201,21 @@ export interface ProceduralTextureSet {
   // Metals
   metalBrushNormal: THREE.CanvasTexture;
   metalBrushRough: THREE.CanvasTexture;
-  // Landscape & Foliage
+  // Landscape & Botanical Alpha-Cutout Foliage
   grassColor: THREE.CanvasTexture;
   grassNormal: THREE.CanvasTexture;
   barkColor: THREE.CanvasTexture;
   barkNormal: THREE.CanvasTexture;
   foliageColor: THREE.CanvasTexture;
   foliageNormal: THREE.CanvasTexture;
+  leafSprigBroad: THREE.CanvasTexture;
+  leafSprigOlive: THREE.CanvasTexture;
+  leafSprigCypress: THREE.CanvasTexture;
+  flowerClusterCoral: THREE.CanvasTexture;
+  flowerClusterIvory: THREE.CanvasTexture;
+  basaltColor: THREE.CanvasTexture;
+  basaltNormal: THREE.CanvasTexture;
+  basaltRough: THREE.CanvasTexture;
   // Rugs & Water & Art
   rugLivingColor: THREE.CanvasTexture;
   rugLivingNormal: THREE.CanvasTexture;
@@ -803,7 +811,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   // =========================================================================
   {
     const S = 512;
-    const fbmTurf = createFBM(6, 4, 1404);
+    const fbmMacro = createFBM(3, 4, 1401);
+    const fbmTurf = createFBM(8, 4, 1404);
     const [colC, colCtx] = makeCanvas(S, S);
     const img = colCtx.createImageData(S, S);
     const height = new Float32Array(S * S);
@@ -811,34 +820,43 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
 
     for (let y = 0; y < S; y++) {
       for (let x = 0; x < S; x++) {
-        const t = fbmTurf(x / S, y / S);
-        const fine = (rand() - 0.5) * 20;
+        const u = x / S;
+        const v = y / S;
+        const macro = fbmMacro(u, v); // sun-warmed / lush-shaded natural lawn patches
+        const t = fbmTurf(u, v);
+        const fine = (rand() - 0.5) * 24;
+        const dryPatch = macro > 0.6 ? (macro - 0.6) * 1.4 : 0;
         const i = y * S + x;
         const p = i * 4;
-        img.data[p] = clampByte(82 + t * 38 + fine * 0.7);
-        img.data[p + 1] = clampByte(106 + t * 44 + fine);
-        img.data[p + 2] = clampByte(58 + t * 24 + fine * 0.5);
+        img.data[p] = clampByte(70 + t * 34 + dryPatch * 32 + fine * 0.7);
+        img.data[p + 1] = clampByte(96 + t * 44 + dryPatch * 14 + fine);
+        img.data[p + 2] = clampByte(48 + t * 20 - dryPatch * 10 + fine * 0.45);
         img.data[p + 3] = 255;
-        height[i] = 0.35 + t * 0.35 + rand() * 0.3;
+        height[i] = 0.3 + t * 0.38 + rand() * 0.32;
       }
     }
     colCtx.putImageData(img, 0, 0);
-    // Crisp layered blade tufts
-    for (let i = 0; i < 4800; i++) {
+    // Crisp layered directional blade tufts breaking up uniform turf sheen
+    for (let i = 0; i < 7200; i++) {
       const bx = rand() * S;
       const by = rand() * S;
-      const len = 4 + rand() * 6;
-      const ang = (rand() - 0.5) * 1.1;
-      const light = rand() > 0.45;
-      colCtx.strokeStyle = light ? 'rgba(138,162,92,0.34)' : 'rgba(52,70,36,0.32)';
-      colCtx.lineWidth = 1.1;
+      const len = 4 + rand() * 8;
+      const ang = (rand() - 0.5) * 1.25;
+      const pick = rand();
+      colCtx.strokeStyle =
+        pick > 0.78
+          ? 'rgba(156,174,98,0.36)'
+          : pick > 0.4
+            ? 'rgba(98,128,62,0.34)'
+            : 'rgba(42,60,30,0.34)';
+      colCtx.lineWidth = 1.0 + rand() * 0.6;
       colCtx.beginPath();
       colCtx.moveTo(bx, by);
       colCtx.lineTo(bx + Math.sin(ang) * len, by - Math.cos(ang) * len);
       colCtx.stroke();
     }
-    var grassColor = track(configureTexture(colC, true, 12, 12, maxAnisotropy));
-    var grassNormal = track(configureTexture(heightToNormalCanvas(height, S, 2.2), false, 12, 12, maxAnisotropy));
+    var grassColor = track(configureTexture(colC, true, 9, 9, maxAnisotropy));
+    var grassNormal = track(configureTexture(heightToNormalCanvas(height, S, 2.9), false, 9, 9, maxAnisotropy));
   }
 
   {
@@ -889,6 +907,228 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     colCtx.putImageData(img, 0, 0);
     var foliageColor = track(configureTexture(colC, true, 2, 2, maxAnisotropy));
     var foliageNormal = track(configureTexture(heightToNormalCanvas(height, S, 2.8), false, 2, 2, maxAnisotropy));
+  }
+
+  // =========================================================================
+  // 14B. ALPHA-CUTOUT BOTANICAL LEAF-SPRAY ATLASES (Zero-Sphere Realistic Foliage!)
+  // =========================================================================
+  const buildLeafSprig = (
+    seed: number,
+    palette: [string, string, string],
+    leafCount: number,
+    narrowRatio: number,
+    sizeScale = 1.0
+  ): THREE.CanvasTexture => {
+    const S = 512;
+    const [c, ctx] = makeCanvas(S, S);
+    ctx.clearRect(0, 0, S, S);
+    const rand = seededRand(seed);
+
+    // Draw organic woody center stem + side twigs
+    ctx.strokeStyle = '#4e3c2c';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(S * 0.5, S * 0.94);
+    ctx.quadraticCurveTo(S * 0.48, S * 0.55, S * 0.51, S * 0.16);
+    ctx.stroke();
+
+    const twigs: Array<[number, number, number, number]> = [];
+    for (let t = 0; t < 5; t++) {
+      const ty = S * (0.78 - t * 0.12);
+      const side = t % 2 === 0 ? -1 : 1;
+      const ex = S * 0.5 + side * S * (0.24 - t * 0.022);
+      const ey = ty - S * (0.1 + rand() * 0.06);
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(S * 0.5, ty);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      twigs.push([S * 0.5, ty, ex, ey]);
+    }
+
+    // Draw layered individual pointed leaves with veins & natural chlorophyll gradient
+    for (let i = 0; i < leafCount; i++) {
+      let bx = S * 0.5;
+      let by = S * 0.45;
+      let baseAng = -Math.PI / 2;
+      if (i < twigs.length * 4) {
+        const tw = twigs[i % twigs.length];
+        const frac = 0.25 + rand() * 0.85;
+        bx = tw[0] + (tw[2] - tw[0]) * frac;
+        by = tw[1] + (tw[3] - tw[1]) * frac;
+        baseAng = Math.atan2(tw[3] - tw[1], tw[2] - tw[0]) + (rand() - 0.5) * 1.4;
+      } else {
+        const r = Math.pow(rand(), 0.65) * S * 0.36;
+        const a = rand() * Math.PI * 2;
+        bx = S * 0.5 + Math.cos(a) * r;
+        by = S * 0.46 + Math.sin(a) * r * 0.96;
+        baseAng = a + (rand() - 0.5) * 0.8;
+      }
+
+      const len = (48 + rand() * 44) * sizeScale;
+      const wid = len * narrowRatio * (0.85 + rand() * 0.32);
+
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.rotate(baseAng);
+
+      const grad = ctx.createLinearGradient(0, -wid, len, wid);
+      grad.addColorStop(0, palette[0]);
+      grad.addColorStop(0.52, palette[1]);
+      grad.addColorStop(1, palette[2]);
+      ctx.fillStyle = grad;
+
+      // Lanceolate / serrated botanical leaf contour
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.bezierCurveTo(len * 0.25, -wid * 1.05, len * 0.68, -wid * 0.9, len, 0);
+      ctx.bezierCurveTo(len * 0.68, wid * 0.9, len * 0.25, wid * 1.05, 0, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      // Delicate pale center midrib vein
+      ctx.strokeStyle = 'rgba(220,235,190,0.34)';
+      ctx.lineWidth = Math.max(1.0, len * 0.025);
+      ctx.beginPath();
+      ctx.moveTo(len * 0.06, 0);
+      ctx.lineTo(len * 0.88, 0);
+      ctx.stroke();
+
+      // Side veins
+      ctx.strokeStyle = 'rgba(30,52,24,0.22)';
+      ctx.lineWidth = 0.9;
+      for (let v = 0.25; v <= 0.72; v += 0.22) {
+        ctx.beginPath();
+        ctx.moveTo(len * v, 0);
+        ctx.lineTo(len * (v + 0.14), -wid * 0.62);
+        ctx.moveTo(len * v, 0);
+        ctx.lineTo(len * (v + 0.14), wid * 0.62);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = Math.min(8, maxAnisotropy);
+    tex.needsUpdate = true;
+    return track(tex);
+  };
+
+  const leafSprigBroad = buildLeafSprig(
+    2101,
+    ['#2a4a21', '#466f30', '#6d9444'],
+    56,
+    0.46,
+    1.05
+  );
+  const leafSprigOlive = buildLeafSprig(
+    2207,
+    ['#4b5d44', '#697d5e', '#92a384'],
+    68,
+    0.26,
+    0.96
+  );
+  const leafSprigCypress = buildLeafSprig(
+    2319,
+    ['#1b331c', '#2b4d2a', '#446a39'],
+    84,
+    0.22,
+    0.85
+  );
+
+  // Ornamental flower bed cluster alpha-cutout textures
+  const buildFlowerCluster = (seed: number, petals: [string, string]): THREE.CanvasTexture => {
+    const S = 256;
+    const [c, ctx] = makeCanvas(S, S);
+    ctx.clearRect(0, 0, S, S);
+    const rand = seededRand(seed);
+
+    // Base green foliage blades
+    for (let i = 0; i < 34; i++) {
+      const bx = S * 0.5 + (rand() - 0.5) * S * 0.5;
+      const by = S * 0.96;
+      const tx = bx + (rand() - 0.5) * S * 0.55;
+      const ty = S * (0.18 + rand() * 0.45);
+      ctx.strokeStyle = rand() > 0.5 ? '#355829' : '#4a7034';
+      ctx.lineWidth = 4 + rand() * 3;
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.quadraticCurveTo((bx + tx) * 0.5, (by + ty) * 0.55, tx, ty);
+      ctx.stroke();
+    }
+
+    // Layered multi-petal blossoms
+    for (let f = 0; f < 14; f++) {
+      const fx = S * (0.18 + rand() * 0.64);
+      const fy = S * (0.18 + rand() * 0.5);
+      const rad = 11 + rand() * 8;
+      ctx.save();
+      ctx.translate(fx, fy);
+      for (let p = 0; p < 5; p++) {
+        ctx.save();
+        ctx.rotate((p * Math.PI * 2) / 5 + rand() * 0.4);
+        ctx.fillStyle = p % 2 === 0 ? petals[0] : petals[1];
+        ctx.beginPath();
+        ctx.ellipse(rad * 0.55, 0, rad * 0.65, rad * 0.42, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.fillStyle = '#e8c455';
+      ctx.beginPath();
+      ctx.arc(0, 0, rad * 0.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.needsUpdate = true;
+    return track(tex);
+  };
+
+  const flowerClusterCoral = buildFlowerCluster(3101, ['#d66d53', '#e79578']);
+  const flowerClusterIvory = buildFlowerCluster(3209, ['#f3efe6', '#e4dcd0']);
+
+  // Honed Dark Basalt Architectural Water-Table Plinth (512px)
+  {
+    const S = 512;
+    const fbm = createFBM(8, 4, 4401);
+    const [colC, colCtx] = makeCanvas(S, S);
+    const img = colCtx.createImageData(S, S);
+    const height = new Float32Array(S * S);
+    const rough = new Float32Array(S * S);
+
+    for (let y = 0; y < S; y++) {
+      const ly = y % 256;
+      const seamY = Math.min(ly, 255 - ly) < 2 ? 0.25 : 1.0;
+      for (let x = 0; x < S; x++) {
+        const lx = x % 256;
+        const seamX = Math.min(lx, 255 - lx) < 2 ? 0.25 : 1.0;
+        const seam = Math.min(seamX, seamY);
+        const n = fbm(x / S, y / S);
+        const base = (58 + (n - 0.5) * 26) * (0.58 + 0.42 * seam);
+        const i = y * S + x;
+        const p = i * 4;
+        img.data[p] = clampByte(base);
+        img.data[p + 1] = clampByte(base + 1);
+        img.data[p + 2] = clampByte(base + 3);
+        img.data[p + 3] = 255;
+        height[i] = seam * 0.65 + n * 0.35;
+        rough[i] = THREE.MathUtils.clamp(0.62 + (1 - n) * 0.24, 0.5, 0.92);
+      }
+    }
+    colCtx.putImageData(img, 0, 0);
+    var basaltColor = track(configureTexture(colC, true, 1, 1, maxAnisotropy));
+    var basaltNormal = track(configureTexture(heightToNormalCanvas(height, S, 3.2), false, 1, 1, maxAnisotropy));
+    var basaltRough = track(configureTexture(grayscaleCanvas(rough, S), false, 1, 1, maxAnisotropy));
   }
 
   // =========================================================================
@@ -1102,6 +1342,14 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     barkNormal,
     foliageColor,
     foliageNormal,
+    leafSprigBroad,
+    leafSprigOlive,
+    leafSprigCypress,
+    flowerClusterCoral,
+    flowerClusterIvory,
+    basaltColor,
+    basaltNormal,
+    basaltRough,
     rugLivingColor,
     rugLivingNormal,
     rugBedColor,

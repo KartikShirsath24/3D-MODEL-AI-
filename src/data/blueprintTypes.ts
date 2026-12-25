@@ -70,6 +70,242 @@ export interface SiteLocationContext {
   places: SitePlaceCitation[];
 }
 
+export interface PlanRoomDimension {
+  name: string;
+  level: 1 | 2;
+  type: RoomFunctionType;
+  widthM?: number;
+  depthM?: number;
+  areaSqm?: number;
+}
+
+export interface PlanElementCounts {
+  doors: number;
+  windows: number;
+  columns: number;
+  beams: number;
+  staircases: number;
+  balconies: number;
+}
+
+export interface PlanAnalysis {
+  scaleStatus: 'explicit' | 'inferred' | 'missing';
+  detectedUnits: string;
+  wallThicknessExteriorM: number;
+  wallThicknessInteriorM: number;
+  elements: PlanElementCounts;
+  roomDimensions: PlanRoomDimension[];
+  clarificationsNeeded: string[];
+  notes?: string;
+}
+
+export interface QualityControlDefect {
+  id: string;
+  severity: 'critical' | 'warning' | 'suggestion';
+  category:
+    | 'dimensions'
+    | 'architecture'
+    | 'geometry'
+    | 'materials'
+    | 'vegetation'
+    | 'lighting';
+  finding: string;
+  blenderFixDirective: string;
+  autoFixAction?: string;
+}
+
+export interface QualityControlReport {
+  overallScore: number;
+  approvalStatus:
+    | 'needs_correction'
+    | 'requires_human_review'
+    | 'approved_preview';
+  summary: string;
+  bimAccuracyNote: string;
+  categoryScores: {
+    planAlignment: number;
+    proportions: number;
+    geometryIntegrity: number;
+    materialsTextures: number;
+    natureEnvironment: number;
+    lightingComposition: number;
+  };
+  defects: QualityControlDefect[];
+  generatedAt: string;
+}
+
+export interface ArchitectAuditCheck {
+  rule: string;
+  status: 'passed' | 'fixed' | 'warning';
+  detail: string;
+}
+
+export interface ArchitectAuditSummary {
+  score: number;
+  checksPassed: number;
+  totalChecks: number;
+  autoFixes: string[];
+  warnings: string[];
+  checks: ArchitectAuditCheck[];
+  stairZone?: {
+    axis: 'x' | 'z';
+    startX: number;
+    startZ: number;
+    runLength: number;
+    width: number;
+    cutX1: number;
+    cutZ1: number;
+    cutX2: number;
+    cutZ2: number;
+  };
+  verifiedAt: string;
+}
+
+export type OpeningKind =
+  | 'door'
+  | 'sliding-door'
+  | 'window'
+  | 'clerestory'
+  | 'frosted-window'
+  | 'entry-door';
+
+export interface CanonicalOpening {
+  id: string;
+  type: OpeningKind;
+  offsetM: number; // distance from wall (x1,z1) start along segment length
+  widthM: number;
+  sillM: number;
+  headM: number;
+  hingeSide?: 'start' | 'end';
+  swingDir?: 1 | -1;
+  label?: string;
+}
+
+export interface CanonicalWallSegment {
+  id: string;
+  level: 1 | 2;
+  role: 'exterior' | 'interior' | 'cad';
+  axis: 'x' | 'z' | 'angled';
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  thickness: number;
+  materialRole: 'extWall' | 'accent' | 'plaster';
+  openings: CanonicalOpening[];
+}
+
+export interface CanonicalRoomZone {
+  id: string;
+  name: string;
+  shortLabel: string;
+  level: 1 | 2;
+  type: RoomFunctionType;
+  role: 'public' | 'private' | 'wet' | 'circulation';
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  description: string;
+  areaSqm: number;
+  featureWallEdge?: 'north' | 'south' | 'east' | 'west';
+  daylightEdge?: 'north' | 'south' | 'east' | 'west';
+}
+
+export interface CanonicalColumn {
+  id: string;
+  level: 1 | 2;
+  x: number;
+  z: number;
+  sizeM: number;
+}
+
+export interface CanonicalStairCore {
+  axis: 'x' | 'z';
+  startX: number;
+  startZ: number;
+  runLength: number;
+  width: number;
+  risers: number;
+  riserHeight: number;
+  treadDepth: number;
+  cutX1: number;
+  cutZ1: number;
+  cutX2: number;
+  cutZ2: number;
+  railEdges: Array<'north' | 'south' | 'east' | 'west'>;
+  openEdge: 'north' | 'south' | 'east' | 'west';
+  entryClearanceM: number;
+  landingClearanceM: number;
+}
+
+export interface CanonicalBuildingSpec {
+  version: 1;
+  footprintWidth: number;
+  footprintDepth: number;
+  wallHeight: number;
+  stories: 1 | 2;
+  l1Y: number;
+  l2Y: number;
+  roofBaseY: number;
+  rooms: CanonicalRoomZone[];
+  walls: CanonicalWallSegment[];
+  columns: CanonicalColumn[];
+  stair?: CanonicalStairCore;
+  ceilingPolicy: {
+    interiorMaterial: 'plaster';
+    exteriorSoffitMaterial: 'cedar';
+    slabGapM: number;
+  };
+  solverNotes: string[];
+}
+
+export type BrainBuildStage = 1 | 2 | 3 | 4 | 5 | 6;
+
+export type BrainStageStatus =
+  | 'pending'
+  | 'building'
+  | 'review'
+  | 'passed'
+  | 'fixed'
+  | 'error';
+
+export interface BrainStageInfo {
+  stage: BrainBuildStage;
+  title: string;
+  subtitle: string;
+  status: BrainStageStatus;
+  summary?: string;
+  detailLines?: string[];
+}
+
+export interface SceneVerificationIssue {
+  id: string;
+  stage: BrainBuildStage;
+  severity: 'error' | 'warning' | 'fixed';
+  category:
+    | 'door'
+    | 'window'
+    | 'stair'
+    | 'furniture'
+    | 'ceiling'
+    | 'grounding'
+    | 'wall';
+  title: string;
+  detail: string;
+  focusPos?: [number, number, number];
+  focusTarget?: [number, number, number];
+  level?: 1 | 2;
+}
+
+export interface SceneVerificationReport {
+  passed: boolean;
+  checksRun: number;
+  autoFixedCount: number;
+  issues: SceneVerificationIssue[];
+  verifiedAt: string;
+}
+
 export interface ArchitecturalBlueprint {
   id: string;
   name: string;
@@ -101,7 +337,11 @@ export interface ArchitecturalBlueprint {
   rooms: BlueprintRoomSpec[];
   cadWalls?: CadWallSegment[];
   cadStats?: CadImportStats;
+  planAnalysis?: PlanAnalysis;
   siteContext?: SiteLocationContext;
+  architectAudit?: ArchitectAuditSummary;
+  canonicalSpec?: CanonicalBuildingSpec;
+  verificationReport?: SceneVerificationReport;
 }
 
 export const INTERIOR_THEMES: Array<{

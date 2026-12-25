@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   Camera,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
   FileUp,
+  Film,
   Map,
   MapPin,
   Palette,
@@ -25,20 +27,30 @@ import {
 import {
   INTERIOR_THEMES,
   type ArchitecturalBlueprint,
+  type BrainBuildStage,
   type InteriorThemeId,
+  type QualityControlReport,
+  type SceneVerificationIssue,
+  type SceneVerificationReport,
 } from './data/blueprintTypes';
+import { EMPIRE_TOWER_PRESET } from './data/empireTowerPreset';
 import {
   ArchitecturalViewer,
   type CameraTrackerPose,
   type ProjectedLabel,
 } from './scene/viewer';
 import { ControlDock } from './components/ControlDock';
+import { ArchitectBuildRail } from './components/ArchitectBuildRail';
 import { FloorplanMiniMap } from './components/FloorplanMiniMap';
 import {
   AIGeneratorModal,
   type GeneratorModalTab,
 } from './components/AIGeneratorModal';
 import { SiteMapModal } from './components/SiteMapModal';
+import {
+  StudioPipelineModal,
+  type StudioPipelineTab,
+} from './components/StudioPipelineModal';
 
 const SAVED_STORAGE_KEY = 'atelier-plan-saved-v1';
 
@@ -81,7 +93,17 @@ export default function App() {
   const [showFloorplan, setShowFloorplan] = useState(false);
   const [showGenerator, setShowGenerator] = useState(false);
   const [showSiteMap, setShowSiteMap] = useState(false);
+  const [showStudioModal, setShowStudioModal] = useState(false);
+  const [studioTab, setStudioTab] = useState<StudioPipelineTab>('blender');
   const [showSiteBrief, setShowSiteBrief] = useState(false);
+  const [dismissedPlanAlertId, setDismissedPlanAlertId] = useState<string | null>(null);
+  const [qcReport, setQcReport] = useState<QualityControlReport | null>(null);
+  const [brainStage, setBrainStage] = useState<BrainBuildStage | null>(null);
+  const [brainAutoRun, setBrainAutoRun] = useState(false);
+  const [verificationReport, setVerificationReport] =
+    useState<SceneVerificationReport | null>(null);
+  const [qcLoading, setQcLoading] = useState(false);
+  const [qcError, setQcError] = useState<string | null>(null);
   const [siteGroundStatus, setSiteGroundStatus] = useState<{
     loading: boolean;
     attribution: string;
@@ -243,10 +265,59 @@ export default function App() {
     viewerRef.current?.setOrbitAzimuth(deg);
   }, []);
 
+  const focusCameraForBrainStage = useCallback(
+    (stage: BrainBuildStage, bp: ArchitecturalBlueprint | null) => {
+      if (!viewerRef.current) return;
+      const w = bp?.footprintWidth ?? 14.5;
+      const d = bp?.footprintDepth ?? 9.6;
+      const h = bp?.wallHeight ?? 3.2;
+      if (stage === 1 || stage === 2) {
+        viewerRef.current.flyToCamera([w * 0.95, Math.max(8.5, h * 2.8), d * 1.35], [0, 1.1, 0]);
+      } else if (stage === 3) {
+        viewerRef.current.flyToCamera([w * 1.15, 5.4, d * 1.65], [0, h * 0.9, 0]);
+      } else if (stage === 4) {
+        viewerRef.current.flyToCamera([w * 0.28, h * 0.72, d * 0.42], [1.2, h * 0.48, -d * 0.22], 1);
+      } else if (stage === 5) {
+        viewerRef.current.flyToCamera([-w * 0.16, h * 0.65, d * 0.34], [0.4, 1.0, 0.2], 1);
+      } else {
+        setState((prev) => ({ ...prev, viewMode: 'exterior' }));
+        viewerRef.current.flyToView('exterior');
+      }
+    },
+    []
+  );
+
+  // Timed auto-build progression (Stages 1 -> 6)
+  useEffect(() => {
+    if (!brainAutoRun || brainStage === null) return;
+    if (brainStage >= 6) {
+      setBrainAutoRun(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const next = (brainStage + 1) as BrainBuildStage;
+      setBrainStage(next);
+      viewerRef.current?.setBuildStage(next);
+      focusCameraForBrainStage(next, currentBlueprint);
+      if (next >= 6) setBrainAutoRun(false);
+    }, 1150);
+    return () => window.clearTimeout(timer);
+  }, [brainAutoRun, brainStage, currentBlueprint, focusCameraForBrainStage]);
+
   const applyBlueprint = useCallback(
     (bp: ArchitecturalBlueprint | null, saveNew = false) => {
       const nextGroundMode: SiteGroundMode = bp?.siteContext ? 'satellite' : 'studio';
       const result = viewerRef.current?.loadBlueprint(bp, nextGroundMode);
+      const isCustomVilla = Boolean(bp && !result?.isTower);
+      const shouldStartBrain = isCustomVilla && saveNew;
+      const mergedBp: ArchitecturalBlueprint | null = bp
+        ? {
+            ...bp,
+            canonicalSpec: result?.canonicalSpec ?? bp.canonicalSpec,
+            verificationReport: result?.verificationReport ?? bp.verificationReport,
+          }
+        : null;
+
       if (result) {
         setActiveRooms(result.rooms);
         setTowerMeta({
@@ -254,10 +325,11 @@ export default function App() {
           towerFloors: result.towerFloors,
           activeTowerFloor: result.activeTowerFloor,
         });
+        setVerificationReport(result.verificationReport ?? null);
         setHomeMeta(
-          bp
+          mergedBp
             ? {
-                name: bp.name,
+                name: mergedBp.name,
                 totalAreaSqm: result.totalAreaSqm,
                 level1Area: result.level1Area,
                 level2Area: result.level2Area,
@@ -269,19 +341,32 @@ export default function App() {
         setActiveRooms(ROOMS);
         setHomeMeta(FLAGSHIP_META);
         setTowerMeta({ isTower: false, towerFloors: 1, activeTowerFloor: 1 });
+        setVerificationReport(null);
       }
 
-      setCurrentBlueprint(bp);
-      setShowSiteBrief(Boolean(bp?.siteContext));
+      setBrainAutoRun(false);
+      if (shouldStartBrain) {
+        setBrainStage(1);
+        viewerRef.current?.setBuildStage(1);
+      } else {
+        setBrainStage(null);
+        viewerRef.current?.setBuildStage(null);
+      }
+
+      setCurrentBlueprint(mergedBp);
+      setQcReport(null);
+      setQcError(null);
+      setDismissedPlanAlertId(null);
+      setShowSiteBrief(Boolean(mergedBp?.siteContext) && !shouldStartBrain);
       setTourIndex(0);
 
-      if (bp && saveNew) {
+      if (mergedBp && saveNew) {
         setSavedBlueprints((prev) => {
           // Do not persist external Google Maps place citations in browser storage
-          const storableBp: ArchitecturalBlueprint = bp.siteContext
-            ? { ...bp, siteContext: { ...bp.siteContext, places: [] } }
-            : bp;
-          const next = [storableBp, ...prev.filter((item) => item.id !== bp.id)].slice(0, 6);
+          const storableBp: ArchitecturalBlueprint = mergedBp.siteContext
+            ? { ...mergedBp, siteContext: { ...mergedBp.siteContext, places: [] } }
+            : mergedBp;
+          const next = [storableBp, ...prev.filter((item) => item.id !== mergedBp.id)].slice(0, 6);
           try {
             window.localStorage.setItem(SAVED_STORAGE_KEY, JSON.stringify(next));
           } catch {
@@ -395,6 +480,118 @@ export default function App() {
     a.click();
   }, []);
 
+  const handleSelectBrainStage = useCallback(
+    (stage: BrainBuildStage) => {
+      setBrainAutoRun(false);
+      setBrainStage(stage);
+      viewerRef.current?.setBuildStage(stage);
+      if (stage >= 6) {
+        setState((prev) => ({ ...prev, viewMode: 'exterior', activeRoomId: null }));
+      }
+      focusCameraForBrainStage(stage, currentBlueprint);
+    },
+    [currentBlueprint, focusCameraForBrainStage]
+  );
+
+  const handleJumpToIssue = useCallback((issue: SceneVerificationIssue) => {
+    setBrainAutoRun(false);
+    setBrainStage(6);
+    viewerRef.current?.setBuildStage(6);
+    if (issue.level === 1 || issue.level === 2) {
+      setState((prev) => ({
+        ...prev,
+        viewMode: issue.level === 2 ? 'level2' : 'level1',
+        activeRoomId: null,
+        tourPlaying: false,
+      }));
+    }
+    if (issue.focusPos && issue.focusTarget) {
+      const pos = issue.focusPos;
+      const target = issue.focusTarget;
+      window.setTimeout(() => {
+        viewerRef.current?.flyToCamera(pos, target, issue.level);
+      }, 20);
+    }
+  }, []);
+
+  const handleResolveDimensions = useCallback(
+    async (widthM: number, depthM: number, wallHeightM: number) => {
+      if (!currentBlueprint) return;
+      const response = await fetch('/api/brain/solve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          blueprint: {
+            ...currentBlueprint,
+            footprintWidth: widthM,
+            footprintDepth: depthM,
+            wallHeight: wallHeightM,
+          },
+        }),
+      });
+      const payload = await response.json();
+      if (!response.ok || !payload?.blueprint) {
+        throw new Error(payload?.error || 'Could not re-solve plan dimensions.');
+      }
+      const solved = payload.blueprint as ArchitecturalBlueprint;
+      const result = viewerRef.current?.loadBlueprint(solved, state.siteGroundMode, {
+        preserveCamera: true,
+      });
+      const merged: ArchitecturalBlueprint = {
+        ...solved,
+        canonicalSpec: result?.canonicalSpec ?? solved.canonicalSpec,
+        verificationReport: result?.verificationReport ?? solved.verificationReport,
+      };
+      setCurrentBlueprint(merged);
+      if (result) {
+        setActiveRooms(result.rooms);
+        setVerificationReport(result.verificationReport ?? null);
+        setHomeMeta({
+          name: merged.name,
+          totalAreaSqm: result.totalAreaSqm,
+          level1Area: result.level1Area,
+          level2Area: result.level2Area,
+          stories: result.stories,
+        });
+      }
+      setBrainStage(1);
+      viewerRef.current?.setBuildStage(1);
+      focusCameraForBrainStage(1, merged);
+    },
+    [currentBlueprint, state.siteGroundMode, focusCameraForBrainStage]
+  );
+
+  const handleRunVisualCheck = useCallback(async () => {
+    if (!currentBlueprint || !viewerRef.current) return;
+    setQcLoading(true);
+    setQcError(null);
+    try {
+      viewerRef.current.setBuildStage(6);
+      setBrainStage(6);
+      const frames = viewerRef.current.captureMultiAngleSnapshots();
+      const response = await fetch('/api/qc-inspect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          frames,
+          blueprint: currentBlueprint,
+          buildingName: homeMeta.name,
+        }),
+      });
+      const payload = await response.json();
+      if (!response.ok || !payload?.report) {
+        throw new Error(payload?.error || 'AI visual inspection failed.');
+      }
+      setQcReport(payload.report as QualityControlReport);
+      setStudioTab('qc');
+      setShowStudioModal(true);
+    } catch (err: unknown) {
+      setQcError(err instanceof Error ? err.message : 'Unable to run AI visual check.');
+    } finally {
+      setQcLoading(false);
+    }
+  }, [currentBlueprint, homeMeta.name]);
+
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#14171c] select-none">
       {/* Compact Google Maps Platform Quota Notice (only when quota event fires) */}
@@ -491,6 +688,18 @@ export default function App() {
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              onClick={() => applyBlueprint(EMPIRE_TOWER_PRESET, false)}
+              className={`flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                towerMeta.isTower && currentBlueprint?.id === EMPIRE_TOWER_PRESET.id
+                  ? 'border-[#d9a460] bg-[#d9a460] text-[#14171c]'
+                  : 'border-[#d9a460]/45 bg-[#111419]/88 text-[#f7d9ab] hover:border-[#d9a460]'
+              }`}
+            >
+              <Building2 className="h-3 w-3" />
+              <span>Empire 14F</span>
+            </button>
           </div>
         )}
         {currentBlueprint?.siteContext && !showSiteBrief && (
@@ -676,6 +885,17 @@ export default function App() {
         </button>
         <button
           type="button"
+          onClick={() => {
+            setStudioTab('blender');
+            setShowStudioModal(true);
+          }}
+          className="flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-white/15 bg-[#111419]/88 px-3 text-xs font-medium text-[#f3f1ed] transition-colors hover:border-[#d9a460]/60 hover:bg-[#1a1f27]"
+        >
+          <Film className="h-3.5 w-3.5 text-[#d9a460]" />
+          <span>Studio / Export</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setShowFloorplan((s) => !s)}
           className={`flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-3 text-xs font-medium transition-colors ${
             showFloorplan
@@ -739,8 +959,48 @@ export default function App() {
         />
       )}
 
+      {/* Step-by-Step Architectural AI Brain Build Rail */}
+      {currentBlueprint && brainStage !== null && !towerMeta.isTower && !dockCollapsed && (
+        <ArchitectBuildRail
+          blueprint={currentBlueprint}
+          activeStage={brainStage}
+          autoRunning={brainAutoRun}
+          verificationReport={verificationReport}
+          qcLoading={qcLoading}
+          qcError={qcError}
+          onSelectStage={handleSelectBrainStage}
+          onNextStage={() =>
+            handleSelectBrainStage(Math.min(6, brainStage + 1) as BrainBuildStage)
+          }
+          onPrevStage={() =>
+            handleSelectBrainStage(Math.max(1, brainStage - 1) as BrainBuildStage)
+          }
+          onAutoRun={() => {
+            if (brainAutoRun) {
+              setBrainAutoRun(false);
+            } else {
+              if (brainStage >= 6) {
+                setBrainStage(1);
+                viewerRef.current?.setBuildStage(1);
+                focusCameraForBrainStage(1, currentBlueprint);
+              }
+              setBrainAutoRun(true);
+            }
+          }}
+          onJumpToIssue={handleJumpToIssue}
+          onResolveDimensions={handleResolveDimensions}
+          onRunVisualCheck={handleRunVisualCheck}
+          onClose={() => {
+            setBrainAutoRun(false);
+            setBrainStage(null);
+            viewerRef.current?.setBuildStage(null);
+            setState((prev) => ({ ...prev, viewMode: 'exterior' }));
+          }}
+        />
+      )}
+
       {/* Grounded Real-World Architectural Site Brief Card */}
-      {currentBlueprint?.siteContext && showSiteBrief && !dockCollapsed && (
+      {currentBlueprint?.siteContext && showSiteBrief && brainStage === null && !dockCollapsed && (
         <aside
           aria-label="Real-world site brief"
           className="fixed top-[104px] left-5 z-20 max-h-[52vh] w-[308px] overflow-y-auto rounded-xl border border-white/12 p-3.5 text-[#f3f1ed] shadow-2xl"
@@ -831,6 +1091,81 @@ export default function App() {
           </button>
         </aside>
       )}
+
+      {/* Plan Verification Card (shown when imported plan has missing scale/dimensions) */}
+      {currentBlueprint?.planAnalysis &&
+        currentBlueprint.planAnalysis.clarificationsNeeded.length > 0 &&
+        dismissedPlanAlertId !== currentBlueprint.id &&
+        !(currentBlueprint.siteContext && showSiteBrief) &&
+        brainStage === null &&
+        !dockCollapsed && (
+          <aside
+            aria-label="Plan verification needed"
+            className="fixed top-[116px] left-5 z-20 max-h-[48vh] w-[308px] overflow-y-auto rounded-xl border border-amber-400/35 p-3.5 text-[#f3f1ed] shadow-2xl"
+            style={{ backgroundColor: 'rgba(17, 20, 25, 0.94)' }}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-200">
+                    Plan Verification · Scale: {currentBlueprint.planAnalysis.scaleStatus}
+                  </p>
+                  <h2 className="font-display text-sm font-semibold text-white">
+                    Confirm Missing Dimensions
+                  </h2>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDismissedPlanAlertId(currentBlueprint.id)}
+                aria-label="Dismiss plan verification notice"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#9b9a94] hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="mt-2 grid grid-cols-3 gap-1 rounded-lg bg-white/5 p-1.5 text-center text-[10px]">
+              <div>
+                <p className="font-mono-num text-xs font-semibold text-white">
+                  {currentBlueprint.planAnalysis.elements.doors}
+                </p>
+                <p className="text-[#9b9a94]">Doors</p>
+              </div>
+              <div>
+                <p className="font-mono-num text-xs font-semibold text-white">
+                  {currentBlueprint.planAnalysis.elements.windows}
+                </p>
+                <p className="text-[#9b9a94]">Windows</p>
+              </div>
+              <div>
+                <p className="font-mono-num text-xs font-semibold text-white">
+                  {currentBlueprint.planAnalysis.elements.columns +
+                    currentBlueprint.planAnalysis.elements.staircases}
+                </p>
+                <p className="text-[#9b9a94]">Cols/Stairs</p>
+              </div>
+            </div>
+            <ul className="mt-2.5 flex flex-col gap-1.5 text-[11px] leading-snug text-[#d4cfc6]">
+              {currentBlueprint.planAnalysis.clarificationsNeeded.slice(0, 4).map((q, idx) => (
+                <li key={idx} className="flex items-start gap-1.5">
+                  <span className="mt-0.5 text-amber-300">•</span>
+                  <span>{q}</span>
+                </li>
+              ))}
+            </ul>
+            <button
+              type="button"
+              onClick={() => {
+                setStudioTab('qc');
+                setShowStudioModal(true);
+              }}
+              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#d9a460]/55 bg-[#d9a460]/12 py-1.5 text-xs font-medium text-[#f7d9ab] hover:bg-[#d9a460]/22"
+            >
+              <span>Inspect in Studio Engine QC</span>
+            </button>
+          </aside>
+        )}
 
       {/* Selected Room Spec Card (shown only on active room selection) */}
       {activeRoom && !dockCollapsed && (
@@ -946,6 +1281,29 @@ export default function App() {
           }
           onClose={() => setShowSiteMap(false)}
           onGenerated={(bp) => applyBlueprint(bp, true)}
+        />
+      )}
+
+      {/* Blender 4.x Studio Engine, AI QC & Higgsfield Video Bridge */}
+      {showStudioModal && (
+        <StudioPipelineModal
+          initialTab={studioTab}
+          buildingName={homeMeta.name}
+          activeRoomName={activeRoom ? activeRoom.name : null}
+          lightingLabel={
+            LIGHTING_PRESETS.find((p) => p.id === state.lightingPreset)?.label ??
+            'Daylight'
+          }
+          isTower={towerMeta.isTower}
+          towerFloors={towerMeta.towerFloors}
+          sunAzimuthDeg={state.sunAzimuth}
+          sunElevationDeg={state.sunElevation}
+          blueprint={currentBlueprint}
+          qcReport={qcReport}
+          onQcReport={setQcReport}
+          viewerRef={viewerRef}
+          onLoadEmpireTower={() => applyBlueprint(EMPIRE_TOWER_PRESET, false)}
+          onClose={() => setShowStudioModal(false)}
         />
       )}
     </main>

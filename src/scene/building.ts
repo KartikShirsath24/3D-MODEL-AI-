@@ -10,7 +10,6 @@ import {
 } from '../data/buildingData';
 import type { ArchitecturalMaterials } from './materials';
 import {
-  createArchitecturalTree,
   createBedSuite,
   createBollardLight,
   createBookshelf,
@@ -31,17 +30,23 @@ import {
   createToilet,
   createVanity,
 } from './furniture';
+import { createGrassTuftField, createRealisticTree } from './vegetation';
+import { COURTYARD_PAVILION_MANIFEST } from './sceneManifest';
 import {
   addArchitecturalPergola,
   addBacklitMarbleTvWall,
+  addCanopyTieRods,
   addCoveCeilingFrame,
   addDetailedGlassWall,
+  addExteriorPlinthBase,
   addGlassBalustrade,
   addHedgeBed,
   addLouverScreen,
   addLuxuryStaircase,
   addOutdoorFirePitLounge,
+  addParapetCopingJoints,
   addPoolLadder,
+  addRainwaterDownspout,
   addSoffitDownlights,
   addWallSconce,
   addWoodSlatFeatureWall,
@@ -138,6 +143,7 @@ export function buildArchitecturalModel(
   outerLawn.rotation.x = -Math.PI / 2;
   outerLawn.position.y = -0.04;
   outerLawn.receiveShadow = true;
+  outerLawn.userData.isOuterLawn = true;
   siteGroup.add(outerLawn);
 
   // Grounded contact shadow halo right beneath house footprint
@@ -147,13 +153,30 @@ export function buildArchitecturalModel(
   siteGroup.add(contact);
 
   // Main groomed lawn plot
-  addBox(siteGroup, 36, 0.12, 34, m.grass, 0, -0.06, 2.0, false, true);
+  const siteLawn = addBox(siteGroup, 36, 0.12, 34, m.grass, 0, -0.06, 2.0, false, true);
+  siteLawn.userData.isSiteLawn = true;
+
+  // Natural 3D grass blade tufts framing terrace, pool coping, walkway & planter seams
+  const grassTufts = createGrassTuftField([
+    { x1: -9.5, z1: 7.9, x2: -9.5, z2: 12.8, count: 95, spread: 0.7 },
+    { x1: 9.4, z1: 7.6, x2: 9.4, z2: 13.0, count: 95, spread: 0.7 },
+    { x1: -5.8, z1: 13.15, x2: 4.8, z2: 13.15, count: 110, spread: 0.65 },
+    { x1: -0.75, z1: -5.2, x2: -0.75, z2: -12.0, count: 80, spread: 0.5 },
+    { x1: 1.75, z1: -5.2, x2: 1.75, z2: -12.0, count: 80, spread: 0.5 },
+    { x1: 9.65, z1: -2.6, x2: 9.65, z2: 5.1, count: 70, spread: 0.45 },
+    { x1: -10.8, z1: -4.9, x2: -10.8, z2: 1.4, count: 65, spread: 0.45 },
+  ]);
+  siteGroup.add(grassTufts);
 
   // South limestone sun terrace
   addBox(siteGroup, 18.8, 0.16, 3.2, m.travertine, 0.0, 0.08, 6.2, false, true);
-  // Pool coping perimeter (left, right, south, north edges around pool X:[-5.5,4.5], Z:[7.8,12.2])
+  // Pool coping perimeter + subtle 0.06m bullnose overhang lip casting crisp waterline shadow
   addBox(siteGroup, 3.6, 0.15, 5.2, m.travertine, -7.3, 0.075, 10.0, false, true);
   addBox(siteGroup, 10.4, 0.15, 1.0, m.travertine, -0.5, 0.075, 12.6, false, true);
+  addBox(siteGroup, 10.2, 0.045, 0.24, m.travertine, -0.5, 0.155, 7.78, true, true);
+  addBox(siteGroup, 10.2, 0.045, 0.24, m.travertine, -0.5, 0.155, 12.22, true, true);
+  addBox(siteGroup, 0.24, 0.045, 4.64, m.travertine, -5.52, 0.155, 10.0, true, true);
+  addBox(siteGroup, 0.24, 0.045, 4.64, m.travertine, 4.52, 0.155, 10.0, true, true);
   // Cedar pool sun deck on east side of pool
   addBox(siteGroup, 4.7, 0.17, 5.3, m.oakFurniture, 6.85, 0.085, 10.25, false, true);
 
@@ -238,25 +261,25 @@ export function buildArchitecturalModel(
   addWallSconce(siteGroup, m, -1.6, 2.15, -4.65, 'nz');
   addWallSconce(siteGroup, m, 2.6, 2.15, -4.65, 'nz');
 
-  // Sculpted stone planter beds replacing plain green blocks
-  addHedgeBed(siteGroup, m, 10.5, 1.2, 1.25, 7.8, 1);
-  addHedgeBed(siteGroup, m, -11.6, -1.8, 1.35, 6.2, 2);
-  addHedgeBed(siteGroup, m, 6.6, -6.2, 4.2, 1.2, 3);
-  addHedgeBed(siteGroup, m, -6.4, -6.2, 3.8, 1.2, 4);
+  // Sculpted basalt-capped planter beds with layered flowering perennials (canonical manifest)
+  for (const bed of COURTYARD_PAVILION_MANIFEST.flowerBeds) {
+    addHedgeBed(siteGroup, m, bed.x, bed.z, bed.width, bed.depth, bed.seed, bed.hasFlowers);
+  }
 
-  // Multi-part architectural trees framing the villa
-  const treeSpecs: Array<[number, number, number, number]> = [
-    [-11.8, 7.6, 6.2, 1],
-    [-11.4, -7.8, 5.4, 2],
-    [11.6, -7.2, 5.8, 3],
-    [12.2, 9.2, 5.2, 4],
-    [7.8, -11.0, 4.6, 5],
-    [-5.8, -11.2, 5.0, 6],
-  ];
-  for (const [tx, tz, th, seed] of treeSpecs) {
-    const tr = createArchitecturalTree(m, th, seed);
-    tr.position.set(tx, 0, tz);
+  // Multi-species branching architectural trees with alpha-cutout instanced foliage (canonical manifest)
+  for (const tSpec of COURTYARD_PAVILION_MANIFEST.trees) {
+    const tr = createRealisticTree(m, {
+      height: tSpec.height,
+      species: tSpec.species,
+      seed: tSpec.seed,
+    });
+    tr.position.set(tSpec.x, tSpec.y ?? 0, tSpec.z);
     siteGroup.add(tr);
+  }
+
+  // Rainwater scuppers, collector hoppers, downspouts & gravel splash pads (canonical manifest)
+  for (const ds of COURTYARD_PAVILION_MANIFEST.downspouts) {
+    addRainwaterDownspout(siteGroup, m, ds);
   }
 
   // =========================================================================
@@ -292,13 +315,18 @@ export function buildArchitecturalModel(
   addBox(level1Group, 5.1, l1H, 0.24, m.plaster, 4.95, l1Mid, -4.48);
   // North double-door entry surround X:[-1.3, 2.4]
   addBox(level1Group, 1.2, l1H, 0.28, m.cedar, 1.8, l1Mid, -4.48);
-  // Pivoting cedar front door (slightly ajar for welcoming tour entry)
+  // North entry door bronze frame jambs, header trim & threshold sill
+  addBox(level1Group, 0.06, 2.65, 0.26, m.bronzeMetal, 0.02, LEVEL1_Y + 1.325, -4.48);
+  addBox(level1Group, 0.06, 2.65, 0.26, m.bronzeMetal, 1.18, LEVEL1_Y + 1.325, -4.48);
+  addBox(level1Group, 1.24, 0.07, 0.28, m.bronzeMetal, 0.6, LEVEL1_Y + 2.66, -4.48);
+  addBox(level1Group, 1.22, 0.025, 0.3, m.basaltPlinth, 0.6, LEVEL1_Y + 0.012, -4.48, false, true);
+  // Pivoting cedar front door (swings cleanly inward +Z into open foyer)
   const frontDoor = new THREE.Group();
-  frontDoor.position.set(1.18, LEVEL1_Y, -4.48);
-  frontDoor.rotation.y = 0.22;
-  addBox(frontDoor, 1.16, 2.65, 0.08, m.cedar, -0.58, 1.325, 0);
-  addBox(frontDoor, 0.035, 1.55, 0.04, m.brushedBrass, -1.0, 1.25, -0.07);
-  addBox(frontDoor, 0.035, 1.55, 0.04, m.brushedBrass, -1.0, 1.25, 0.07);
+  frontDoor.position.set(1.15, LEVEL1_Y, -4.48);
+  frontDoor.rotation.y = 0.24;
+  addBox(frontDoor, 1.1, 2.6, 0.08, m.cedar, -0.55, 1.3, 0);
+  addBox(frontDoor, 0.035, 1.55, 0.04, m.brushedBrass, -0.96, 1.25, -0.07);
+  addBox(frontDoor, 0.035, 1.55, 0.04, m.brushedBrass, -0.96, 1.25, 0.07);
   level1Group.add(frontDoor);
   // Transom above entry door + side glass light
   addBox(level1Group, 2.5, l1H - 2.65, 0.24, m.plaster, -0.05, LEVEL1_Y + 2.65 + (l1H - 2.65) / 2, -4.48);
@@ -306,7 +334,7 @@ export function buildArchitecturalModel(
     axis: 'x',
     pos: -4.48,
     start: -1.3,
-    end: 0.02,
+    end: 0.0,
     yBottom: LEVEL1_Y,
     height: 2.65,
     mullions: 1,
@@ -325,15 +353,59 @@ export function buildArchitecturalModel(
     mullions: 2,
   });
 
-  // Cantilevered North Entry Portico Canopy w/ cedar soffit & recessed warm downlights
+  // Cantilevered North Entry Portico Canopy w/ cedar soffit, recessed downlights, tie-rods & threshold drain
   addBox(level1Group, 4.6, 0.22, 1.85, m.concrete, 0.45, LEVEL1_Y + 2.9, -5.38);
   addBox(level1Group, 4.4, 0.04, 1.68, m.cedar, 0.45, LEVEL1_Y + 2.77, -5.36, false, true);
   addBox(level1Group, 4.66, 0.08, 0.06, m.bronzeMetal, 0.45, LEVEL1_Y + 2.98, -6.32);
+  addCanopyTieRods(level1Group, m, {
+    xPositions: [-1.45, 2.35],
+    yCanopy: LEVEL1_Y + 2.98,
+    zCanopy: -6.18,
+    yWallAnchor: LEVEL1_Y + 4.32,
+    zWall: -4.6,
+    includeTrenchDrain: true,
+    drainCenterX: 0.45,
+    drainWidth: 2.75,
+    drainY: 0.075,
+  });
   addSoffitDownlights(level1Group, m, [
     [-0.95, LEVEL1_Y + 2.74, -5.38],
     [0.45, LEVEL1_Y + 2.74, -5.38],
     [1.85, LEVEL1_Y + 2.74, -5.38],
   ]);
+  // Dark honed basalt water-table plinth wrapping ground-floor exterior walls cleanly above grade
+  addExteriorPlinthBase(level1Group, m, {
+    axis: 'z',
+    pos: -7.38,
+    start: -4.6,
+    end: 0.3,
+    yBottom: 0.0,
+    outwardSign: -1,
+  });
+  addExteriorPlinthBase(level1Group, m, {
+    axis: 'z',
+    pos: 7.38,
+    start: -4.6,
+    end: 1.2,
+    yBottom: 0.0,
+    outwardSign: 1,
+  });
+  addExteriorPlinthBase(level1Group, m, {
+    axis: 'x',
+    pos: -4.48,
+    start: -7.5,
+    end: -1.3,
+    yBottom: 0.0,
+    outwardSign: -1,
+  });
+  addExteriorPlinthBase(level1Group, m, {
+    axis: 'x',
+    pos: -4.48,
+    start: 2.4,
+    end: 7.5,
+    yBottom: 0.0,
+    outwardSign: -1,
+  });
   // Horizontal bronze architectural shadow-reveal strips across front walls
   addBox(level1Group, 6.0, 0.04, 0.04, m.bronzeMetal, -4.4, LEVEL1_Y + 1.45, -4.62);
   addBox(level1Group, 4.9, 0.04, 0.04, m.bronzeMetal, 4.95, LEVEL1_Y + 1.45, -4.62);
@@ -367,56 +439,64 @@ export function buildArchitecturalModel(
   addBox(level1Group, 0.14, l1H, 3.9, m.plaster, -3.47, l1Mid, -2.42);
   // Powder Room east wall (facing Foyer)
   addBox(level1Group, 0.14, l1H, 2.38, m.plaster, -1.53, l1Mid, -3.18);
-  // Powder Room south door wall with doorway gap
+  // Powder Room south door wall with framed doorway gap X:[-2.50, -1.58]
   addBox(level1Group, 0.92, l1H, 0.14, m.plaster, -2.96, l1Mid, -1.93);
-  addBox(level1Group, 0.92, l1H - 2.2, 0.14, m.plaster, -2.02, LEVEL1_Y + 2.2 + (l1H - 2.2) / 2, -1.93);
-  // Architectural walnut door gently ajar
-  const powderDoor = addBox(level1Group, 0.84, 2.18, 0.05, m.oakFurniture, -1.92, LEVEL1_Y + 1.09, -2.28);
-  powderDoor.rotation.y = 0.6;
+  addBox(level1Group, 0.94, l1H - 2.2, 0.14, m.plaster, -2.03, LEVEL1_Y + 2.2 + (l1H - 2.2) / 2, -1.93);
+  addBox(level1Group, 0.045, 2.2, 0.17, m.bronzeMetal, -2.49, LEVEL1_Y + 1.1, -1.93);
+  addBox(level1Group, 0.045, 2.2, 0.17, m.bronzeMetal, -1.6, LEVEL1_Y + 1.1, -1.93);
+  addBox(level1Group, 0.94, 0.05, 0.17, m.bronzeMetal, -2.045, LEVEL1_Y + 2.2, -1.93);
+  // Hinged walnut door pivoted cleanly from east jamb, swinging inward (-Z) into powder room
+  const powderDoor = new THREE.Group();
+  powderDoor.position.set(-1.62, LEVEL1_Y, -1.93);
+  powderDoor.rotation.y = -0.58;
+  addBox(powderDoor, 0.84, 2.16, 0.05, m.oakFurniture, -0.42, 1.08, 0);
+  addBox(powderDoor, 0.11, 0.025, 0.1, m.brushedBrass, -0.73, 1.02, 0);
+  level1Group.add(powderDoor);
 
-  // Floating Architectural Oak Staircase w/ LED tread strips & frameless glass guardrail
+  // Floating Architectural Oak Staircase along EAST side of foyer (axis 'z', climbing +Z)
+  // Leaves the North front entry door (X:[0.02,1.18]), glass sidelight, and Powder Room door 100% OPEN!
   addLuxuryStaircase(level1Group, glazingObjects, m, {
-    startX: -1.25,
+    axis: 'z',
+    startX: 2.13,
     startY: LEVEL1_Y,
     endY: LEVEL2_Y,
-    z: -3.35,
-    runLength: 3.9,
-    width: 1.32,
+    z: -4.12,
+    runLength: 3.52,
+    width: 1.22,
+    railSide: 1,
   });
-  // Stair landing connecting top tread to Level 2 Gallery bridge
-  addBox(level1Group, 1.15, 0.18, 2.6, m.oakFloor, 2.95, LEVEL2_Y - 0.09, -2.85);
 
   // ---- LEVEL 1 FURNITURE & FIXTURES ----
-  // Living Room (SW)
-  const livingRug = trackFurniture(addBox(level1Group, 3.8, 0.02, 3.2, m.rugLiving, -4.45, LEVEL1_Y + 0.025, 1.95, false, true));
+  // Living Room (SW) — centered on solid dividing wall X:[-7.27, -3.57]
+  const livingRug = trackFurniture(addBox(level1Group, 3.6, 0.02, 3.1, m.rugLiving, -5.1, LEVEL1_Y + 0.025, 1.95, false, true));
   livingRug.name = 'living-rug';
 
   const sofa = trackFurniture(createSectionalSofa(m));
-  sofa.position.set(-4.35, LEVEL1_Y + 0.02, 3.05);
+  sofa.position.set(-5.05, LEVEL1_Y + 0.02, 3.05);
   sofa.rotation.y = Math.PI;
   level1Group.add(sofa);
 
   const cTable = trackFurniture(createCoffeeTable(m));
-  cTable.position.set(-4.25, LEVEL1_Y + 0.02, 1.55);
+  cTable.position.set(-5.0, LEVEL1_Y + 0.02, 1.55);
   level1Group.add(cTable);
 
   const fireplace = trackFurniture(createFireplace(m));
   fireplace.position.set(-7.18, LEVEL1_Y, 2.0);
   level1Group.add(fireplace);
 
-  // Signature backlit Calacatta marble TV wall with fluted walnut slats & floating LED credenza
+  // Signature backlit Calacatta marble TV wall strictly within dividing wall X:[-7.27, -3.57]
   addBacklitMarbleTvWall(level1Group, m, {
     axis: 'x',
-    x: -4.75,
+    x: -5.42,
     yBottom: LEVEL1_Y + 0.01,
     z: -0.39,
-    width: 3.6,
+    width: 3.36,
     height: l1H - 0.14,
     facingPositive: true,
   });
   const livingCove = new THREE.Group();
-  livingCove.position.set(-4.45, 0, 1.95);
-  addCoveCeilingFrame(livingCove, m, 5.2, 4.4, LEVEL1_CEIL - 0.01);
+  livingCove.position.set(-5.05, 0, 1.95);
+  addCoveCeilingFrame(livingCove, m, 4.5, 4.4, LEVEL1_CEIL - 0.04);
   level1Group.add(livingCove);
 
   const livingLamp = trackFurniture(createFloorLamp(m));
@@ -470,12 +550,12 @@ export function buildArchitecturalModel(
   powderToilet.rotation.y = Math.PI / 2;
   level1Group.add(powderToilet);
 
-  // Foyer Entry Console & Mirror
-  const foyerConsole = trackFurniture(addBox(level1Group, 1.35, 0.04, 0.36, m.walnut, 1.75, LEVEL1_Y + 0.82, -1.6));
-  addBox(foyerConsole, 0.04, 0.82, 0.3, m.matteBlackSteel, -0.58, -0.41, 0);
-  addBox(foyerConsole, 0.04, 0.82, 0.3, m.matteBlackSteel, 0.58, -0.41, 0);
+  // Foyer Entry Console & Mirror along Powder Room east wall facing +X (completely clear arrival hall!)
+  const foyerConsole = trackFurniture(addBox(level1Group, 0.34, 0.04, 1.25, m.walnut, -1.26, LEVEL1_Y + 0.82, -3.15));
+  addBox(foyerConsole, 0.28, 0.82, 0.04, m.matteBlackSteel, 0, -0.41, -0.52);
+  addBox(foyerConsole, 0.28, 0.82, 0.04, m.matteBlackSteel, 0, -0.41, 0.52);
   const foyerArt = trackFurniture(createFramedArt(m, m.art3, 0.85, 0.85, true));
-  foyerArt.position.set(-1.42, LEVEL1_Y + 1.62, -1.1);
+  foyerArt.position.set(-1.42, LEVEL1_Y + 1.62, -3.15);
   foyerArt.rotation.y = Math.PI / 2;
   level1Group.add(foyerArt);
 
@@ -491,9 +571,9 @@ export function buildArchitecturalModel(
   addBox(level2Group, 6.8, slabT, 9.8, m.concrete, -5.0, LEVEL2_Y - slabT / 2, 0.3);
   addBox(level2Group, 6.32, 0.025, 5.2, m.oakFloor, -4.96, LEVEL2_Y + 0.012, 2.38, false, true);
   addBox(level2Group, 6.32, 0.025, 4.1, m.bathTile, -4.96, LEVEL2_Y + 0.012, -2.32, false, true);
-  // 2. Center Gallery Bridge X:[-1.6, 2.8], Z:[-1.6, 0.6]
-  addBox(level2Group, 4.4, slabT, 2.2, m.concrete, 0.6, LEVEL2_Y - slabT / 2, -0.5);
-  addBox(level2Group, 4.4, 0.025, 2.18, m.oakFloor, 0.6, LEVEL2_Y + 0.012, -0.5, false, true);
+  // 2. Center Gallery Bridge X:[-1.6, 2.8], Z:[-0.60, 0.95] — full open double-height stairwell void Z:[-4.18, -0.60]!
+  addBox(level2Group, 4.4, slabT, 1.55, m.concrete, 0.6, LEVEL2_Y - slabT / 2, 0.175);
+  addBox(level2Group, 4.4, 0.025, 1.53, m.oakFloor, 0.6, LEVEL2_Y + 0.012, 0.175, false, true);
   // 3. East Wing (Second Bedroom & Reading Lounge) X:[2.8, 7.5], Z:[-4.6, 5.2]
   addBox(level2Group, 4.7, slabT, 9.8, m.concrete, 5.15, LEVEL2_Y - slabT / 2, 0.3);
   addBox(level2Group, 4.38, 0.025, 9.38, m.oakFloor, 5.1, LEVEL2_Y + 0.012, 0.3, false, true);
@@ -549,8 +629,13 @@ export function buildArchitecturalModel(
   // South Facade Level 2 (cantilevered bold frame overlooking pool!)
   addBox(level2Group, 1.0, l2H, 0.24, m.cedar, -7.9, l2Mid, 5.08);
   addBox(level2Group, 0.9, l2H, 0.24, m.cedar, 7.05, l2Mid, 5.08);
-  // Warm cedar soffit underside + recessed downlights beneath cantilevered west wing & bridge
-  addBox(level2Group, 6.72, 0.04, 9.72, m.cedar, -5.0, LEVEL2_Y - slabT - 0.02, 0.3, false, true);
+  // Clean interior matte-white plaster ceilings (strictly offset below concrete slab — ZERO Z-fighting!)
+  addBox(level2Group, 5.76, 0.03, 8.92, m.plaster, -4.5, LEVEL2_Y - slabT - 0.025, 0.0, false, true);
+  addBox(level2Group, 4.56, 0.03, 8.92, m.plaster, 5.08, LEVEL2_Y - slabT - 0.025, 0.0, false, true);
+  // Warm cedar soffit ONLY on exterior cantilevered overhangs (NEVER protruding inside Living Room ceiling!)
+  addBox(level2Group, 0.98, 0.035, 9.72, m.cedar, -7.89, LEVEL2_Y - slabT - 0.025, 0.3, false, true);
+  addBox(level2Group, 5.78, 0.035, 0.68, m.cedar, -4.51, LEVEL2_Y - slabT - 0.025, 4.84, false, true);
+  addBox(level2Group, 4.66, 0.035, 0.68, m.cedar, 5.15, LEVEL2_Y - slabT - 0.025, 4.84, false, true);
   addSoffitDownlights(level2Group, m, [
     [-7.6, LEVEL2_Y - slabT - 0.045, 4.9],
     [-4.8, LEVEL2_Y - slabT - 0.045, 4.9],
@@ -598,51 +683,84 @@ export function buildArchitecturalModel(
   // Center bridge balcony glass balustrade
   addGlassRailing(level2Group, glazingObjects, m, -1.6, 5.1, 2.8, 5.1, LEVEL2_Y);
 
-  // Atrium & Stairwell Frameless Glass Balustrades!
-  addGlassRailing(level2Group, glazingObjects, m, -1.55, 0.56, 2.75, 0.56, LEVEL2_Y);
-  addGlassRailing(level2Group, glazingObjects, m, -1.55, -1.56, 2.35, -1.56, LEVEL2_Y);
-  addGlassRailing(level2Group, glazingObjects, m, -1.58, 0.56, -1.58, 4.35, LEVEL2_Y);
-  addGlassRailing(level2Group, glazingObjects, m, 2.78, 0.56, 2.78, 4.35, LEVEL2_Y);
+  // Atrium & Stairwell Frameless Glass Balustrades (ONLY along true open drop edges; stair top arrival X:[1.50..2.78] stays OPEN!)
+  addGlassRailing(level2Group, glazingObjects, m, -1.55, 0.91, 2.75, 0.91, LEVEL2_Y);
+  addGlassRailing(level2Group, glazingObjects, m, -1.55, -0.56, 1.48, -0.56, LEVEL2_Y);
+  addGlassRailing(level2Group, glazingObjects, m, 2.82, -4.16, 2.82, -0.58, LEVEL2_Y);
 
   // Interior Partitions Level 2
-  // Primary Suite / Ensuite dividing wall with doorway gap
+  // Primary Suite / Ensuite dividing wall with framed doorway X:[-3.27, -2.28]
   addBox(level2Group, 4.9, l2H, 0.14, m.plaster, -5.72, l2Mid, -0.28);
-  // Primary Wing east gallery wall with doorway to bedroom
-  addBox(level2Group, 0.14, l2H, 2.9, m.plaster, -1.66, l2Mid, -3.0);
-  addBox(level2Group, 0.14, l2H, 1.4, m.plaster, -1.66, l2Mid, 1.2);
-  addBox(level2Group, 0.14, l2H, 3.6, m.plaster, -1.66, l2Mid, 3.4);
-  // East Wing corridor wall separating Guest Bedroom / Lounge
-  addBox(level2Group, 4.4, l2H, 0.14, m.plaster, 5.06, l2Mid, 0.46);
+  addBox(level2Group, 0.56, l2H, 0.14, m.plaster, -2.0, l2Mid, -0.28);
+  addBox(level2Group, 0.99, l2H - 2.2, 0.14, m.plaster, -2.775, LEVEL2_Y + 2.2 + (l2H - 2.2) / 2, -0.28);
+  addBox(level2Group, 0.045, 2.2, 0.17, m.bronzeMetal, -3.26, LEVEL2_Y + 1.1, -0.28);
+  addBox(level2Group, 0.045, 2.2, 0.17, m.bronzeMetal, -2.29, LEVEL2_Y + 1.1, -0.28);
+  addBox(level2Group, 1.02, 0.05, 0.17, m.bronzeMetal, -2.775, LEVEL2_Y + 2.2, -0.28);
+  const ensuiteDoor = new THREE.Group();
+  ensuiteDoor.position.set(-2.31, LEVEL2_Y, -0.28);
+  ensuiteDoor.rotation.y = -0.52;
+  addBox(ensuiteDoor, 0.88, 2.16, 0.05, m.oakFurniture, -0.44, 1.08, 0);
+  addBox(ensuiteDoor, 0.11, 0.025, 0.1, m.brushedBrass, -0.76, 1.02, 0);
+  level2Group.add(ensuiteDoor);
+
+  // Primary Wing east gallery wall with genuine framed doorway Z:[-0.20, +0.80] onto Gallery Bridge!
+  addBox(level2Group, 0.14, l2H, 4.25, m.plaster, -1.66, l2Mid, -2.325);
+  addBox(level2Group, 0.14, l2H, 4.3, m.plaster, -1.66, l2Mid, 2.95);
+  addBox(level2Group, 0.14, l2H - 2.22, 1.0, m.plaster, -1.66, LEVEL2_Y + 2.22 + (l2H - 2.22) / 2, 0.3);
+  addBox(level2Group, 0.17, 2.22, 0.045, m.bronzeMetal, -1.66, LEVEL2_Y + 1.11, -0.19);
+  addBox(level2Group, 0.17, 2.22, 0.045, m.bronzeMetal, -1.66, LEVEL2_Y + 1.11, 0.79);
+  addBox(level2Group, 0.17, 0.05, 1.04, m.bronzeMetal, -1.66, LEVEL2_Y + 2.22, 0.3);
+  const primaryDoor = new THREE.Group();
+  primaryDoor.position.set(-1.66, LEVEL2_Y, -0.16);
+  primaryDoor.rotation.y = -0.56;
+  addBox(primaryDoor, 0.05, 2.18, 0.9, m.oakFurniture, 0, 1.09, 0.45);
+  addBox(primaryDoor, 0.1, 0.025, 0.11, m.brushedBrass, 0, 1.02, 0.78);
+  level2Group.add(primaryDoor);
+
+  // East Wing corridor wall with framed doorway X:[2.95, 3.91] connecting Guest Bedroom & Reading Lounge
+  addBox(level2Group, 0.14, l2H, 0.14, m.plaster, 2.88, l2Mid, 0.46);
+  addBox(level2Group, 3.37, l2H, 0.14, m.plaster, 5.595, l2Mid, 0.46);
+  addBox(level2Group, 0.96, l2H - 2.22, 0.14, m.plaster, 3.43, LEVEL2_Y + 2.22 + (l2H - 2.22) / 2, 0.46);
+  addBox(level2Group, 0.045, 2.22, 0.17, m.bronzeMetal, 2.96, LEVEL2_Y + 1.11, 0.46);
+  addBox(level2Group, 0.045, 2.22, 0.17, m.bronzeMetal, 3.9, LEVEL2_Y + 1.11, 0.46);
+  addBox(level2Group, 1.0, 0.05, 0.17, m.bronzeMetal, 3.43, LEVEL2_Y + 2.22, 0.46);
+  const guestDoor = new THREE.Group();
+  guestDoor.position.set(2.99, LEVEL2_Y, 0.46);
+  guestDoor.rotation.y = 0.56;
+  addBox(guestDoor, 0.86, 2.18, 0.05, m.oakFurniture, 0.43, 1.09, 0);
+  addBox(guestDoor, 0.11, 0.025, 0.1, m.brushedBrass, 0.74, 1.02, 0);
+  level2Group.add(guestDoor);
+
   // Walk-in glass rain shower screen inside Ensuite
   const showerPane = addBox(level2Group, 0.024, 2.3, 1.55, m.glass, -6.65, LEVEL2_Y + 1.15, -3.6, false, false);
   showerPane.renderOrder = 3;
   glazingObjects.push(showerPane);
 
   // ---- LEVEL 2 FURNITURE & FIXTURES ----
-  // Primary Bedroom Suite (SW)
-  const bedRug = trackFurniture(addBox(level2Group, 3.6, 0.02, 3.2, m.rugBed, -4.95, LEVEL2_Y + 0.025, 2.25, false, true));
+  // Primary Bedroom Suite (SW) — centered on solid north wall X:[-8.17, -3.27]
+  const bedRug = trackFurniture(addBox(level2Group, 3.6, 0.02, 3.2, m.rugBed, -5.3, LEVEL2_Y + 0.025, 2.25, false, true));
   bedRug.name = 'primary-rug';
 
   addWoodSlatFeatureWall(level2Group, m, {
     axis: 'x',
-    x: -5.05,
+    x: -5.3,
     yBottom: LEVEL2_Y,
     z: -0.2,
-    length: 4.1,
+    length: 3.6,
     height: l2H - 0.08,
   });
 
   const primaryBed = trackFurniture(createBedSuite(m, true));
-  primaryBed.position.set(-5.05, LEVEL2_Y + 0.02, 1.02);
+  primaryBed.position.set(-5.3, LEVEL2_Y + 0.02, 1.02);
   level2Group.add(primaryBed);
 
   const bedArt = trackFurniture(createFramedArt(m, m.art2, 1.35, 0.95, true));
-  bedArt.position.set(-5.05, LEVEL2_Y + 1.85, -0.14);
+  bedArt.position.set(-5.3, LEVEL2_Y + 1.85, -0.14);
   level2Group.add(bedArt);
 
   const primaryCove = new THREE.Group();
   primaryCove.position.set(-4.95, 0, 2.35);
-  addCoveCeilingFrame(primaryCove, m, 5.8, 4.8, LEVEL2_CEIL - 0.01);
+  addCoveCeilingFrame(primaryCove, m, 5.8, 4.8, LEVEL2_CEIL - 0.04);
   level2Group.add(primaryCove);
 
   const bedLamp = trackFurniture(createFloorLamp(m));
@@ -685,21 +803,21 @@ export function buildArchitecturalModel(
   level2Group.add(guestBed);
 
   const guestDesk = trackFurniture(createDeskSetup(m));
-  guestDesk.position.set(4.65, LEVEL2_Y + 0.02, -0.3);
+  guestDesk.position.set(5.1, LEVEL2_Y + 0.02, -0.18);
   guestDesk.rotation.y = Math.PI;
   level2Group.add(guestDesk);
 
   // Reading Lounge (SE)
-  const loungeRug = trackFurniture(addBox(level2Group, 3.0, 0.02, 2.8, m.rugLiving, 5.1, LEVEL2_Y + 0.025, 2.75, false, true));
+  const loungeRug = trackFurniture(addBox(level2Group, 3.0, 0.02, 2.8, m.rugLiving, 5.25, LEVEL2_Y + 0.025, 2.75, false, true));
   loungeRug.name = 'lounge-rug';
 
   const loungeChair = trackFurniture(createLoungeChair(m));
-  loungeChair.position.set(4.6, LEVEL2_Y + 0.02, 2.35);
+  loungeChair.position.set(4.8, LEVEL2_Y + 0.02, 2.35);
   loungeChair.rotation.y = 0.65;
   level2Group.add(loungeChair);
 
   const loungeShelf = trackFurniture(createBookshelf(m, 2.0, 2.35));
-  loungeShelf.position.set(4.9, LEVEL2_Y + 0.02, 0.72);
+  loungeShelf.position.set(5.35, LEVEL2_Y + 0.02, 0.72);
   level2Group.add(loungeShelf);
 
   const loungeLamp = trackFurniture(createFloorLamp(m));
@@ -725,11 +843,16 @@ export function buildArchitecturalModel(
   // South skylight header X:[-1.4, 2.6], Z:[2.6, 5.95]
   addBox(roofGroup, 4.0, roofH, 3.35, m.roofMembrane, 0.6, roofMid, 4.275);
 
-  // Warm cedar soffit underside split cleanly around skylight void X:[-1.4,2.6], Z:[-3.4,2.6]
-  addBox(roofGroup, 7.6, 0.04, 11.15, m.cedar, -5.2, ROOF_BASE_Y - 0.02, 0.275, false, true);
-  addBox(roofGroup, 5.5, 0.04, 11.15, m.cedar, 5.35, ROOF_BASE_Y - 0.02, 0.275, false, true);
-  addBox(roofGroup, 4.0, 0.04, 1.9, m.cedar, 0.6, ROOF_BASE_Y - 0.02, -4.35, false, true);
-  addBox(roofGroup, 4.0, 0.04, 3.25, m.cedar, 0.6, ROOF_BASE_Y - 0.02, 4.225, false, true);
+  // Clean interior matte-white plaster ceilings (strictly offset below roof slab — ZERO Z-fighting!)
+  addBox(roofGroup, 6.76, 0.03, 9.32, m.plaster, -4.78, ROOF_BASE_Y - 0.025, 0.3, false, true);
+  addBox(roofGroup, 4.66, 0.03, 9.32, m.plaster, 4.93, ROOF_BASE_Y - 0.025, 0.3, false, true);
+  addBox(roofGroup, 4.0, 0.03, 0.96, m.plaster, 0.6, ROOF_BASE_Y - 0.025, -3.88, false, true);
+  addBox(roofGroup, 4.0, 0.03, 2.36, m.plaster, 0.6, ROOF_BASE_Y - 0.025, 3.78, false, true);
+  // Warm cedar soffit ONLY on exterior cantilevered roof eaves (never bleeding inside bedrooms/lounge!)
+  addBox(roofGroup, 0.84, 0.03, 11.15, m.cedar, -8.58, ROOF_BASE_Y - 0.025, 0.275, false, true);
+  addBox(roofGroup, 0.84, 0.03, 11.15, m.cedar, 7.68, ROOF_BASE_Y - 0.025, 0.275, false, true);
+  addBox(roofGroup, 15.42, 0.03, 0.94, m.cedar, -0.45, ROOF_BASE_Y - 0.025, -4.83, false, true);
+  addBox(roofGroup, 15.42, 0.03, 0.89, m.cedar, -0.45, ROOF_BASE_Y - 0.025, 5.405, false, true);
   addSoffitDownlights(roofGroup, m, [
     [-7.8, ROOF_BASE_Y - 0.045, 5.55],
     [-4.2, ROOF_BASE_Y - 0.045, 5.55],
@@ -748,6 +871,11 @@ export function buildArchitecturalModel(
   addBox(roofGroup, 17.46, 0.08, 0.34, m.bronzeMetal, -0.45, ROOF_TOP_Y + 0.44, -5.29);
   addBox(roofGroup, 0.34, 0.08, 11.46, m.bronzeMetal, -9.0, ROOF_TOP_Y + 0.44, 0.275);
   addBox(roofGroup, 0.34, 0.08, 11.46, m.bronzeMetal, 8.1, ROOF_TOP_Y + 0.44, 0.275);
+  // Standing-seam expansion joint flashings along metal parapet copings
+  addParapetCopingJoints(roofGroup, m, { axis: 'x', pos: 5.84, start: -9.0, end: 8.1, yTop: ROOF_TOP_Y + 0.44 });
+  addParapetCopingJoints(roofGroup, m, { axis: 'x', pos: -5.29, start: -9.0, end: 8.1, yTop: ROOF_TOP_Y + 0.44 });
+  addParapetCopingJoints(roofGroup, m, { axis: 'z', pos: -9.0, start: -5.29, end: 5.84, yTop: ROOF_TOP_Y + 0.44 });
+  addParapetCopingJoints(roofGroup, m, { axis: 'z', pos: 8.1, start: -5.29, end: 5.84, yTop: ROOF_TOP_Y + 0.44 });
 
   // Rooftop timber lounge deck & architectural planters on East roof terrace
   addBox(roofGroup, 4.4, 0.08, 6.2, m.oakFurniture, 5.2, ROOF_TOP_Y + 0.04, 1.4, false, true);
@@ -848,6 +976,7 @@ export function buildArchitecturalModel(
     [m.oakFurniture, 2.0],
     [m.walnut, 1.8],
     [m.concrete, 3.6],
+    [m.basaltPlinth, 1.8],
     [m.travertine, 2.4],
     [m.plaster, 3.2],
     [m.plasterDark, 3.2],
@@ -855,6 +984,7 @@ export function buildArchitecturalModel(
     [m.marble, 2.4],
     [m.bathTile, 2.0],
     [m.roofMembrane, 2.6],
+    [m.grass, 4.4],
   ]);
 
   const applyWorldBoxUVs = (group: THREE.Object3D) => {

@@ -5,6 +5,26 @@ import fs from 'fs';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { parseDxfToBlueprint, parseSvgToBlueprint } from './server/cadParser';
+import {
+  BLENDER_PIPELINE_MODULES,
+  buildBlenderStudioZipEntries,
+  PBR_MATERIAL_CATALOG,
+  RENDER_PRESETS,
+  type BlenderRenderPreset,
+} from './server/blenderEngine';
+import { createZipBuffer } from './server/zipWriter';
+import { runArchitectBrain } from './src/scene/architectBrain';
+import { solveCanonicalBuilding } from './src/scene/canonicalSolver';
+import type { ArchitecturalBlueprint } from './src/data/blueprintTypes';
+
+const ARCHITECT_BRAIN_RULES =
+  'Mandatory Spatial & BIM Engineering Rules: ' +
+  '(1) Public/Private Zoning — place living, dining, kitchen, foyer, and study on Level 1; stack primary-bedroom, bedrooms, lounge, and primary ensuite bath on Level 2 (never leave Level 2 empty on a 2-story plan, never assign Level 2 rooms on a 1-story plan). ' +
+  '(2) Unobstructed Arrival & Stair Clearance — keep the centered North front entry door completely clear (>= 1.6m arrival corridor); reserve the East side of the foyer for the +Z stair run with full upper-slab cutout, >= 2.05m headroom, risers 16-22cm, and solid riser connections. ' +
+  '(3) Realistic Code Dimensions — envelope width 11.6-18.0m, depth 8.2-12.0m, wallHeight 2.9-3.6m; respect minimum clear room widths (living >= 3.6m, dining >= 3.0m, kitchen >= 2.6m, bedroom >= 2.8m, bathroom >= 2.0m) so rooms never become slivers or pinch doorways. ' +
+  '(4) Ceiling & Soffit Separation — interior room ceilings must stay clean matte white plaster; cedar timber soffits belong exclusively on exterior cantilevered eaves/overhangs (zero coplanar Z-fighting). ' +
+  '(5) Wet-Wall Stacking & Door Swings — align bathrooms near kitchens where practical, place framed doors 0.90-1.18m wide clear of feature walls and fixtures. ' +
+  '(6) Refined Palette — muted architectural hex colors (no neon), high-craft materials (matte lime plaster, warm oak/walnut/cedar, anodized warm bronze, honed limestone/marble).';
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
@@ -379,7 +399,7 @@ app.post('/api/generate-plan', smallJsonParser, async (req, res) => {
     const interaction = await ai.interactions.create({
       model: 'gemini-helium',
       system_instruction:
-        'You are a world-class residential architect creating structured JSON specifications for a high-detail real-time 3D architectural building viewer. Every design automatically receives luxury interior craftsmanship (backlit Calacatta marble TV feature wall, fluted walnut slat panels with LED seams, cove ceiling lighting, floating two-tone media console, stainless steel modern kitchen). Set buildingKind to "tower" and style to "luxury-tower" with towerFloors (8 to 16) whenever the user mentions high-rise, skyscraper, apartment building, tower, condo, or multi-floor residential complex; otherwise use "villa". Prefer glossy "marble" flooring and "ivory-walnut" theme for bright modern luxury requests, and set hasSkylineView=true for urban towers/lofts. Use refined muted architectural hex colors (no neon) and balanced room programs.',
+        `You are a Principal Residential Architect and BIM Spatial Engineer creating structurally sound, code-compliant JSON specifications for a high-detail real-time 3D architectural viewer and Blender Cycles engine. Every design automatically receives luxury interior craftsmanship (backlit Calacatta marble TV feature wall, fluted walnut slat panels with LED seams, cove ceiling lighting, floating two-tone media console, stainless steel modern kitchen). Set buildingKind to "tower" and style to "luxury-tower" with towerFloors (8 to 16) whenever the user mentions high-rise, skyscraper, apartment building, tower, condo, or multi-floor residential complex; otherwise use "villa". Prefer glossy "marble" flooring and "ivory-walnut" theme for bright modern luxury requests, and set hasSkylineView=true for urban towers/lofts. ${ARCHITECT_BRAIN_RULES}`,
       input: `${prompt}${constraints.length ? `\nConstraints: ${constraints.join(' ')}` : ''}`,
       response_format: {
         type: 'text',
@@ -387,7 +407,7 @@ app.post('/api/generate-plan', smallJsonParser, async (req, res) => {
         schema: BLUEPRINT_SCHEMA,
       },
       generation_config: {
-        thinking_level: 'low',
+        thinking_level: 'high',
       },
       store: false,
     });
@@ -424,7 +444,8 @@ app.post('/api/generate-plan', smallJsonParser, async (req, res) => {
       blueprint.features.hasPool = preferredPool;
     }
 
-    res.json({ blueprint });
+    const { blueprint: auditedBlueprint } = solveCanonicalBuilding(blueprint as ArchitecturalBlueprint);
+    res.json({ blueprint: auditedBlueprint });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unable to generate building plan.';
     const status =
@@ -525,8 +546,10 @@ app.post('/api/import-cad', cadJsonParser, async (req, res) => {
         ...sanitizeBlueprint({ ...parsed }),
         cadWalls: parsed.cadWalls,
         cadStats: parsed.cadStats,
+        planAnalysis: parsed.planAnalysis,
       };
-      res.json({ blueprint });
+      const { blueprint: auditedBlueprint } = solveCanonicalBuilding(blueprint as ArchitecturalBlueprint);
+      res.json({ blueprint: auditedBlueprint });
       return;
     }
 
@@ -542,8 +565,10 @@ app.post('/api/import-cad', cadJsonParser, async (req, res) => {
         ...sanitizeBlueprint({ ...parsed }),
         cadWalls: parsed.cadWalls,
         cadStats: parsed.cadStats,
+        planAnalysis: parsed.planAnalysis,
       };
-      res.json({ blueprint });
+      const { blueprint: auditedBlueprint } = solveCanonicalBuilding(blueprint as ArchitecturalBlueprint);
+      res.json({ blueprint: auditedBlueprint });
       return;
     }
 
@@ -576,7 +601,8 @@ app.post('/api/import-cad', cadJsonParser, async (req, res) => {
           detectedUnits: 'm',
         },
       };
-      res.json({ blueprint });
+      const { blueprint: auditedBlueprint } = solveCanonicalBuilding(blueprint as ArchitecturalBlueprint);
+      res.json({ blueprint: auditedBlueprint });
       return;
     }
 
@@ -610,7 +636,7 @@ app.post('/api/import-cad', cadJsonParser, async (req, res) => {
     const interaction = await ai.interactions.create({
       model: 'gemini-helium',
       system_instruction:
-        'You are a licensed residential architect reading an uploaded CAD diagram, blueprint, or floor plan drawing. Extract the building name (or create a fitting one), accurate story count (1 or 2), realistic footprint dimensions in meters (width 11-17.5, depth 7.6-11.6), roof type, tasteful material palette matching the style, features (pool, skylight, solar, balcony), and EVERY clearly visible room label with level 1 or 2 and matching room type. Do not invent neon colors.',
+        `You are a licensed Principal Residential Architect and BIM Engineer auditing and extracting an uploaded CAD diagram, blueprint, or floor plan drawing. Extract the building name (or create a fitting one), accurate story count (1 or 2), realistic footprint dimensions in meters (width 11.6-18.0, depth 8.2-12.0), roof type, tasteful material palette matching the style, features (pool, skylight, solar, balcony), and EVERY clearly visible room label with level 1 or 2 and matching room type. Flag missing scales or ambiguous dimensions rather than inventing impossible layouts. ${ARCHITECT_BRAIN_RULES}`,
       input: [
         ext === 'pdf'
           ? {
@@ -634,7 +660,7 @@ app.post('/api/import-cad', cadJsonParser, async (req, res) => {
         schema: BLUEPRINT_SCHEMA,
       },
       generation_config: {
-        thinking_level: 'low',
+        thinking_level: 'high',
       },
       store: false,
     });
@@ -669,8 +695,34 @@ app.post('/api/import-cad', cadJsonParser, async (req, res) => {
         roomCount: sanitized.rooms.length,
         detectedUnits: 'AI-scaled',
       },
+      planAnalysis: {
+        scaleStatus: 'missing' as const,
+        detectedUnits: 'unconfirmed',
+        wallThicknessExteriorM: 0.22,
+        wallThicknessInteriorM: 0.14,
+        elements: {
+          doors: sanitized.rooms.length,
+          windows: Math.max(4, sanitized.rooms.length),
+          columns: sanitized.stories === 2 ? 4 : 2,
+          beams: sanitized.stories === 2 ? 2 : 0,
+          staircases: sanitized.stories === 2 ? 1 : 0,
+          balconies: sanitized.features.hasBalcony ? 1 : 0,
+        },
+        roomDimensions: sanitized.rooms.map((r) => ({
+          name: r.name,
+          level: r.level,
+          type: r.type,
+        })),
+        clarificationsNeeded: [
+          `Confirm exact overall footprint dimensions (currently estimated at ${sanitized.footprintWidth} × ${sanitized.footprintDepth} m) since raster ${ext.toUpperCase()} files may lack machine-readable scale.`,
+          'Verify exterior/interior wall thicknesses, door swing directions, and window sill heights before construction documentation.',
+          'Confirm structural column grid and staircase location if not explicitly labeled on the drawing.',
+        ],
+        notes: `Extracted via Gemini multimodal architectural vision from ${cleanFileName}.`,
+      },
     };
-    res.json({ blueprint });
+    const { blueprint: auditedBlueprint } = solveCanonicalBuilding(blueprint as ArchitecturalBlueprint);
+    res.json({ blueprint: auditedBlueprint });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unable to import CAD file.';
     const status =
@@ -810,7 +862,7 @@ app.post('/api/design-for-location', smallJsonParser, async (req, res) => {
     const bpInteraction = await ai.interactions.create({
       model: 'gemini-helium',
       system_instruction:
-        'You are a Pritzker-level luxury residential architect designing a flagship bespoke residence or high-rise tower tailored specifically to a real-world site. Every interior includes backlit Calacatta marble TV walls, fluted walnut slat panels, recessed cove ceiling lighting, and modern stainless kitchens. Use buildingKind="tower" and style="luxury-tower" with towerFloors (8..16) for dense urban city parcels/apartments, otherwise "villa". Use authentic architectural roof geometry, muted material hex palette, ideal lighting preset, and 6 to 9 well-proportioned rooms.',
+        `You are a Pritzker-level Principal Residential Architect and BIM Engineer designing a flagship bespoke residence or high-rise tower tailored specifically to a real-world site. Every interior includes backlit Calacatta marble TV walls, fluted walnut slat panels, recessed cove ceiling lighting, and modern stainless kitchens. Use buildingKind="tower" and style="luxury-tower" with towerFloors (8..16) for dense urban city parcels/apartments, otherwise "villa". Use authentic architectural roof geometry, muted material hex palette, ideal lighting preset, and 6 to 9 well-proportioned rooms. ${ARCHITECT_BRAIN_RULES}`,
       input: `Site Coordinates: ${lat}, ${lng}\n\nReal-World Site Brief:\n${briefText}${constraints.length ? `\n\nDesign Constraints:\n${constraints.join(' ')}` : ''}`,
       response_format: {
         type: 'text',
@@ -818,7 +870,7 @@ app.post('/api/design-for-location', smallJsonParser, async (req, res) => {
         schema: BLUEPRINT_SCHEMA,
       },
       generation_config: {
-        thinking_level: 'low',
+        thinking_level: 'high',
       },
       store: false,
     });
@@ -860,7 +912,8 @@ app.post('/api/design-for-location', smallJsonParser, async (req, res) => {
       },
     };
 
-    res.json({ blueprint });
+    const { blueprint: auditedBlueprint } = solveCanonicalBuilding(blueprint as ArchitecturalBlueprint);
+    res.json({ blueprint: auditedBlueprint });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unable to design residence for this site.';
     const status =
@@ -968,6 +1021,520 @@ app.get('/api/site-tile', async (req, res) => {
     const msg = err instanceof Error ? err.message : 'Tile fetch failed';
     console.error('[site-tile error]', layer, z, x, y, msg);
     res.status(504).json({ error: 'Imagery tile request timed out.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Higgsfield AI Video Render Bridge (server-side key only via HIGGSFIELD_API_KEY)
+// ---------------------------------------------------------------------------
+const HIGGSFIELD_API_BASE = 'https://api.higgsfield.ai';
+const HIGGSFIELD_MODELS = {
+  'wan-3.0': '/alibaba/wan-3.0/image-to-video',
+  'wan-2.7': '/wan/v2.7/image-to-video',
+  'kling-2.6-pro': '/kling-video/v2.6/pro/image-to-video',
+} as const;
+type HiggsfieldModelKey = keyof typeof HIGGSFIELD_MODELS;
+
+const higgsfieldJsonParser = express.json({ limit: '9mb' });
+
+function isAllowedUploadUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    // Block loopback, private RFC1918, and link-local cloud metadata addresses
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^169\.254\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+app.get('/api/higgsfield/config', (_req, res) => {
+  const configured = Boolean((process.env.HIGGSFIELD_API_KEY || '').trim());
+  res.json({
+    configured,
+    models: Object.keys(HIGGSFIELD_MODELS),
+  });
+});
+
+app.post('/api/higgsfield/generate', higgsfieldJsonParser, async (req, res) => {
+  const apiKey = (process.env.HIGGSFIELD_API_KEY || '').trim();
+  if (!apiKey) {
+    res.status(503).json({
+      error:
+        'HIGGSFIELD_API_KEY is not configured yet. Add your key from open.higgsfield.ai/api-keys in Settings -> Secrets, or download the PNG frame + copy the prompt to render on higgsfield.ai.',
+    });
+    return;
+  }
+
+  const body = req.body as Record<string, unknown> | undefined;
+  const imageDataUrl = typeof body?.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
+  const promptRaw = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
+  const modelRaw = typeof body?.model === 'string' ? body.model : 'wan-3.0';
+  const durationRaw = Number(body?.duration);
+  const aspectRaw = typeof body?.aspectRatio === 'string' ? body.aspectRatio : 'adaptive';
+
+  if (!Object.prototype.hasOwnProperty.call(HIGGSFIELD_MODELS, modelRaw)) {
+    res.status(400).json({ error: 'Unsupported Higgsfield model selection.' });
+    return;
+  }
+  const modelKey = modelRaw as HiggsfieldModelKey;
+  const modelPath = HIGGSFIELD_MODELS[modelKey];
+
+  if (!promptRaw || promptRaw.length > 500) {
+    res.status(400).json({ error: 'Prompt must be between 1 and 500 characters.' });
+    return;
+  }
+
+  const dataMatch = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(imageDataUrl);
+  if (!dataMatch) {
+    res.status(400).json({ error: 'Invalid viewport image format (expected PNG, JPEG, or WebP).' });
+    return;
+  }
+  const contentType = dataMatch[1];
+  const imageBuffer = Buffer.from(dataMatch[2], 'base64');
+  if (imageBuffer.byteLength === 0 || imageBuffer.byteLength > 6_000_000) {
+    res.status(400).json({ error: 'Viewport image must be under 6 MB.' });
+    return;
+  }
+
+  const duration = durationRaw === 10 ? 10 : 5;
+  const allowedAspects = new Set(['adaptive', '16:9', '9:16', '1:1']);
+  const aspectRatio = allowedAspects.has(aspectRaw) ? aspectRaw : 'adaptive';
+
+  const authHeader = `Key ${apiKey}`;
+
+  try {
+    // Step 1: Request pre-signed upload URL from Higgsfield API
+    const uploadMetaResp = await fetch(`${HIGGSFIELD_API_BASE}/files/generate-upload-url`, {
+      method: 'POST',
+      headers: {
+        Authorization: authHeader,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ content_type: contentType }),
+    });
+    if (!uploadMetaResp.ok) {
+      const errText = await uploadMetaResp.text();
+      console.error('[higgsfield upload-url error]', uploadMetaResp.status, errText.slice(0, 240));
+      res.status(502).json({ error: `Higgsfield upload init failed (${uploadMetaResp.status}).` });
+      return;
+    }
+    const uploadMeta = (await uploadMetaResp.json()) as {
+      upload_url?: string;
+      public_url?: string;
+      upload_headers?: Record<string, string>;
+    };
+    const uploadUrl = typeof uploadMeta.upload_url === 'string' ? uploadMeta.upload_url : '';
+    const publicUrl = typeof uploadMeta.public_url === 'string' ? uploadMeta.public_url : '';
+    if (!isAllowedUploadUrl(uploadUrl) || !isAllowedUploadUrl(publicUrl)) {
+      res.status(502).json({ error: 'Higgsfield returned an invalid storage URL.' });
+      return;
+    }
+
+    // Step 2: Upload binary frame directly to pre-signed URL WITHOUT Authorization header
+    const putHeaders: Record<string, string> = { 'Content-Type': contentType };
+    if (uploadMeta.upload_headers && typeof uploadMeta.upload_headers === 'object') {
+      for (const [k, v] of Object.entries(uploadMeta.upload_headers)) {
+        const lower = k.toLowerCase();
+        if (lower !== 'authorization' && lower !== 'host' && typeof v === 'string') {
+          putHeaders[k] = v;
+        }
+      }
+    }
+    const putResp = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: putHeaders,
+      body: imageBuffer,
+    });
+    if (!putResp.ok) {
+      res.status(502).json({ error: `Frame upload to Higgsfield storage failed (${putResp.status}).` });
+      return;
+    }
+
+    // Step 3: Trigger asynchronous Image-to-Video render job
+    const genResp = await fetch(`${HIGGSFIELD_API_BASE}${modelPath}`, {
+      method: 'POST',
+      headers: {
+        Authorization: authHeader,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        input: {
+          prompt: promptRaw,
+          image_url: publicUrl,
+          duration,
+          resolution: '1080p',
+          aspect_ratio: aspectRatio,
+        },
+      }),
+    });
+    if (!genResp.ok) {
+      const errText = await genResp.text();
+      console.error('[higgsfield generate error]', genResp.status, errText.slice(0, 240));
+      res.status(502).json({ error: `Higgsfield generation failed (${genResp.status}).` });
+      return;
+    }
+    const genJson = (await genResp.json()) as {
+      request_id?: string;
+      status?: string;
+    };
+    const requestId = typeof genJson.request_id === 'string' ? genJson.request_id : '';
+    if (!/^[a-zA-Z0-9_-]{6,128}$/.test(requestId)) {
+      res.status(502).json({ error: 'Higgsfield did not return a valid request ID.' });
+      return;
+    }
+    res.json({
+      requestId,
+      status: typeof genJson.status === 'string' ? genJson.status : 'queued',
+      model: modelKey,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Higgsfield request failed';
+    console.error('[higgsfield error]', msg);
+    res.status(502).json({ error: 'Could not reach Higgsfield API. Please try again.' });
+  }
+});
+
+app.get('/api/higgsfield/job/:requestId', async (req, res) => {
+  const apiKey = (process.env.HIGGSFIELD_API_KEY || '').trim();
+  if (!apiKey) {
+    res.status(503).json({ error: 'HIGGSFIELD_API_KEY is not configured.' });
+    return;
+  }
+  const requestId = typeof req.params.requestId === 'string' ? req.params.requestId : '';
+  if (!/^[a-zA-Z0-9_-]{6,128}$/.test(requestId)) {
+    res.status(400).json({ error: 'Invalid render job ID.' });
+    return;
+  }
+
+  try {
+    const statusResp = await fetch(
+      `${HIGGSFIELD_API_BASE}/requests/${encodeURIComponent(requestId)}/status`,
+      {
+        headers: {
+          Authorization: `Key ${apiKey}`,
+        },
+      }
+    );
+    if (!statusResp.ok) {
+      res.status(502).json({ error: `Status check failed (${statusResp.status}).` });
+      return;
+    }
+    const data = (await statusResp.json()) as {
+      status?: string;
+      video?: { url?: string };
+      error?: string;
+    };
+    const rawVideoUrl = typeof data.video?.url === 'string' ? data.video.url : undefined;
+    const videoUrl = rawVideoUrl && isAllowedUploadUrl(rawVideoUrl) ? rawVideoUrl : undefined;
+    res.json({
+      requestId,
+      status: typeof data.status === 'string' ? data.status : 'processing',
+      videoUrl,
+      error: typeof data.error === 'string' ? data.error.slice(0, 240) : undefined,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Status check error';
+    console.error('[higgsfield status error]', msg);
+    res.status(502).json({ error: 'Could not poll Higgsfield job status.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Modular Blender 4.x ArchViz Studio Bundle Endpoints
+// ---------------------------------------------------------------------------
+const bundleJsonParser = express.json({ limit: '2mb' });
+
+app.get('/api/blender/templates', (_req, res) => {
+  res.json({
+    presets: RENDER_PRESETS,
+    materialsCatalog: PBR_MATERIAL_CATALOG,
+    modules: BLENDER_PIPELINE_MODULES,
+    acceptanceCameras: 11,
+  });
+});
+
+app.post('/api/blender/export-bundle', bundleJsonParser, (req, res) => {
+  try {
+    const body = req.body as Record<string, unknown> | undefined;
+    const buildingName = safeStr(body?.buildingName, 64, 'Atelier Project');
+    const presetRaw = typeof body?.preset === 'string' ? body.preset : 'professional';
+    const preset: BlenderRenderPreset =
+      presetRaw === 'preview' || presetRaw === 'ultra' ? presetRaw : 'professional';
+    const animateTurntable = Boolean(body?.animateTurntable ?? true);
+    const renderImages = Boolean(body?.renderImages ?? false);
+    const sunAzimuthDeg = clampNum(body?.sunAzimuthDeg, 0, 360, 145);
+    const sunElevationDeg = clampNum(body?.sunElevationDeg, 4, 86, 38);
+    const blueprint =
+      body?.blueprint && typeof body.blueprint === 'object'
+        ? (body.blueprint as Record<string, unknown>)
+        : {};
+    const rawFixes = Array.isArray(body?.qcCorrections) ? body.qcCorrections : [];
+    const qcCorrections = rawFixes
+      .slice(0, 20)
+      .map((item) => {
+        const obj = item && typeof item === 'object' ? (item as Record<string, unknown>) : null;
+        if (!obj) return null;
+        return {
+          id: safeStr(obj.id, 32, 'fix'),
+          category: safeStr(obj.category, 24, 'geometry'),
+          blenderFixDirective: safeStr(obj.blenderFixDirective, 240, ''),
+          autoFixAction: typeof obj.autoFixAction === 'string' ? safeStr(obj.autoFixAction, 32, '') : undefined,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null && x.blenderFixDirective.length > 0);
+
+    const entries = buildBlenderStudioZipEntries({
+      buildingName,
+      preset,
+      animateTurntable,
+      renderImages,
+      sunAzimuthDeg,
+      sunElevationDeg,
+      blueprint,
+      qcCorrections,
+    });
+    const zipBuffer = createZipBuffer(entries);
+    const safeFile = buildingName
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'atelier-project';
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${safeFile}-blender-studio.zip"`
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(zipBuffer);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Failed to build Blender studio bundle.';
+    console.error('[blender export-bundle error]', msg);
+    res.status(500).json({ error: msg });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Independent AI Quality-Control & Correction Agent Endpoint
+// ---------------------------------------------------------------------------
+const QC_REPORT_SCHEMA = {
+  type: 'object',
+  properties: {
+    overallScore: { type: 'integer', description: 'Honest 0-100 visualization quality score.' },
+    approvalStatus: {
+      type: 'string',
+      enum: ['needs_correction', 'requires_human_review', 'approved_preview'],
+    },
+    summary: { type: 'string', description: '2-sentence candid architectural QC verdict.' },
+    bimAccuracyNote: {
+      type: 'string',
+      description: 'Explicit statement distinguishing visual preview quality from verified structural/BIM dimension accuracy.',
+    },
+    categoryScores: {
+      type: 'object',
+      properties: {
+        planAlignment: { type: 'integer' },
+        proportions: { type: 'integer' },
+        geometryIntegrity: { type: 'integer' },
+        materialsTextures: { type: 'integer' },
+        natureEnvironment: { type: 'integer' },
+        lightingComposition: { type: 'integer' },
+      },
+      required: [
+        'planAlignment',
+        'proportions',
+        'geometryIntegrity',
+        'materialsTextures',
+        'natureEnvironment',
+        'lightingComposition',
+      ],
+    },
+    defects: {
+      type: 'array',
+      description: 'Specific concrete defects found with Blender correction directives.',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          severity: { type: 'string', enum: ['critical', 'warning', 'suggestion'] },
+          category: {
+            type: 'string',
+            enum: ['dimensions', 'architecture', 'geometry', 'materials', 'vegetation', 'lighting'],
+          },
+          finding: { type: 'string' },
+          blenderFixDirective: { type: 'string' },
+          autoFixAction: { type: 'string' },
+        },
+        required: ['id', 'severity', 'category', 'finding', 'blenderFixDirective'],
+      },
+    },
+  },
+  required: ['overallScore', 'approvalStatus', 'summary', 'bimAccuracyNote', 'categoryScores', 'defects'],
+};
+
+const qcJsonParser = express.json({ limit: '10mb' });
+
+app.post('/api/qc-inspect', qcJsonParser, async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured yet in Settings > Secrets for AI Quality Control.',
+      });
+      return;
+    }
+    const body = req.body as Record<string, unknown> | undefined;
+    const rawFrames = Array.isArray(body?.frames) ? body.frames : [];
+    const blueprint =
+      body?.blueprint && typeof body.blueprint === 'object'
+        ? (body.blueprint as Record<string, unknown>)
+        : {};
+    const buildingName = safeStr(body?.buildingName, 64, 'Atelier Project');
+
+    const imageBlocks: Array<{ type: 'image'; mime_type: string; data: string }> = [];
+    for (const f of rawFrames.slice(0, 3)) {
+      if (typeof f !== 'string') continue;
+      const m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(f.trim());
+      if (!m) continue;
+      const buf = Buffer.from(m[2], 'base64');
+      if (buf.byteLength === 0 || buf.byteLength > 4_000_000) continue;
+      imageBlocks.push({ type: 'image', mime_type: m[1], data: m[2] });
+    }
+
+    if (imageBlocks.length === 0) {
+      res.status(400).json({ error: 'Provide at least one valid PNG, JPEG, or WebP viewport capture.' });
+      return;
+    }
+
+    const planSummary = JSON.stringify({
+      name: buildingName,
+      buildingKind: blueprint.buildingKind,
+      stories: blueprint.stories,
+      towerFloors: blueprint.towerFloors,
+      footprintWidth: blueprint.footprintWidth,
+      footprintDepth: blueprint.footprintDepth,
+      wallHeight: blueprint.wallHeight,
+      roofType: blueprint.roofType,
+      features: blueprint.features,
+      planAnalysis: blueprint.planAnalysis,
+    }).slice(0, 2600);
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction:
+        'You are an independent, strict AI Architectural Visualization Quality-Control Engineer inspecting real-time 3D preview captures alongside the source architectural blueprint metadata. Be candid and critical — NEVER claim a model is construction-accurate merely because it looks nice. Check for floating/intersecting geometry, missing openings/columns/railings, flat or tiled materials, unnatural vegetation, lighting/shadow flaws, and missing scale/dimension metadata. Output concrete Blender fix directives (use autoFixAction "apply_scale" or "ground_floating" when relevant).',
+      input: [
+        ...imageBlocks,
+        {
+          type: 'text',
+          text: `Inspect these ${imageBlocks.length} viewport capture(s) for "${buildingName}" against the plan specification below and produce a rigorous JSON Quality Control Report.\n\nPlan Specification:\n${planSummary}`,
+        },
+      ],
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: QC_REPORT_SCHEMA,
+      },
+      generation_config: {
+        thinking_level: 'high',
+      },
+      store: false,
+    });
+
+    const jsonText = interaction.output_text?.trim();
+    if (!jsonText) {
+      res.status(502).json({ error: 'Quality Control agent returned an empty inspection report.' });
+      return;
+    }
+
+    const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+    const scoresRaw =
+      parsed.categoryScores && typeof parsed.categoryScores === 'object'
+        ? (parsed.categoryScores as Record<string, unknown>)
+        : {};
+    const clampScore = (v: unknown) => Math.round(clampNum(v, 0, 100, 50));
+    const statusRaw = typeof parsed.approvalStatus === 'string' ? parsed.approvalStatus : '';
+    const approvalStatus =
+      statusRaw === 'approved_preview' || statusRaw === 'needs_correction'
+        ? statusRaw
+        : 'requires_human_review';
+
+    const defectsRaw = Array.isArray(parsed.defects) ? parsed.defects : [];
+    const defects = defectsRaw.slice(0, 12).map((d, idx) => {
+      const obj = d && typeof d === 'object' ? (d as Record<string, unknown>) : {};
+      const sevRaw = typeof obj.severity === 'string' ? obj.severity : 'warning';
+      const catRaw = typeof obj.category === 'string' ? obj.category : 'geometry';
+      const severity = sevRaw === 'critical' || sevRaw === 'suggestion' ? sevRaw : 'warning';
+      const allowedCats = new Set(['dimensions', 'architecture', 'geometry', 'materials', 'vegetation', 'lighting']);
+      return {
+        id: safeStr(obj.id, 24, `qc-${idx + 1}`),
+        severity,
+        category: allowedCats.has(catRaw) ? catRaw : 'geometry',
+        finding: safeStr(obj.finding, 240, 'Requires architectural verification.'),
+        blenderFixDirective: safeStr(obj.blenderFixDirective, 240, 'Review and refine in Blender.'),
+        ...(typeof obj.autoFixAction === 'string' && obj.autoFixAction.trim()
+          ? { autoFixAction: safeStr(obj.autoFixAction, 32, '') }
+          : {}),
+      };
+    });
+
+    res.json({
+      report: {
+        overallScore: clampScore(parsed.overallScore),
+        approvalStatus,
+        summary: safeStr(parsed.summary, 320, 'Inspection complete; review listed defects before client delivery.'),
+        bimAccuracyNote: safeStr(
+          parsed.bimAccuracyNote,
+          280,
+          'Visual inspection evaluates preview rendering quality only; verify structural dimensions against stamped CAD/BIM drawings.'
+        ),
+        categoryScores: {
+          planAlignment: clampScore(scoresRaw.planAlignment),
+          proportions: clampScore(scoresRaw.proportions),
+          geometryIntegrity: clampScore(scoresRaw.geometryIntegrity),
+          materialsTextures: clampScore(scoresRaw.materialsTextures),
+          natureEnvironment: clampScore(scoresRaw.natureEnvironment),
+          lightingComposition: clampScore(scoresRaw.lightingComposition),
+        },
+        defects,
+        generatedAt: new Date().toISOString(),
+      },
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Unable to run AI Quality Control inspection.';
+    console.error('[qc-inspect error]', message);
+    res.status(500).json({ error: message });
+  }
+});
+
+// Deterministic Architectural AI Brain re-solver (recomputes room zones, room-matched
+// exterior openings, carved doorways, stair core & column grid after user edits).
+app.post('/api/brain/solve', express.json({ limit: '512kb' }), (req, res) => {
+  try {
+    const raw = req.body?.blueprint as ArchitecturalBlueprint | undefined;
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.rooms)) {
+      res.status(400).json({ error: 'A valid blueprint object with rooms is required.' });
+      return;
+    }
+    const { blueprint, spec } = solveCanonicalBuilding(raw);
+    res.json({ blueprint, spec });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Unable to solve building geometry.';
+    res.status(400).json({ error: message });
   }
 });
 

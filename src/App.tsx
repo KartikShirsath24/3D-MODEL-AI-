@@ -44,6 +44,7 @@ import {
 import { ControlDock } from './components/ControlDock';
 import { ArchitectBuildRail } from './components/ArchitectBuildRail';
 import { AtelierAIChat } from './components/AtelierAIChat';
+import { HomePage, type StudioLaunchIntent } from './components/HomePage';
 import { FloorplanMiniMap } from './components/FloorplanMiniMap';
 import {
   AIGeneratorModal,
@@ -90,7 +91,9 @@ function loadSavedBlueprints(): ArchitecturalBlueprint[] {
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<ArchitecturalViewer | null>(null);
+  const pendingLaunchRef = useRef<StudioLaunchIntent | null>(null);
 
+  const [showHome, setShowHome] = useState(true);
   const [state, setState] = useState<ViewerState>(DEFAULT_VIEWER_STATE);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [showFloorplan, setShowFloorplan] = useState(false);
@@ -162,8 +165,9 @@ export default function App() {
     [activeRooms]
   );
 
-  // Mount Three.js viewer once inside isolated container
+  // Mount Three.js viewer when entering the live 3D Studio
   useEffect(() => {
+    if (showHome) return;
     const el = mountRef.current;
     if (!el) return;
 
@@ -182,16 +186,54 @@ export default function App() {
     });
     viewerRef.current = viewer;
 
+    // Handle deep-link launch intents from the Home Page
+    const intent = pendingLaunchRef.current;
+    pendingLaunchRef.current = null;
+    if (intent === 'empire-tower') {
+      const res = viewer.loadBlueprint(EMPIRE_TOWER_PRESET, 'studio');
+      setCurrentBlueprint({
+        ...EMPIRE_TOWER_PRESET,
+        canonicalSpec: res.canonicalSpec ?? EMPIRE_TOWER_PRESET.canonicalSpec,
+        verificationReport: res.verificationReport ?? EMPIRE_TOWER_PRESET.verificationReport,
+      });
+      setActiveRooms(res.rooms);
+      setTowerMeta({
+        isTower: res.isTower,
+        towerFloors: res.towerFloors,
+        activeTowerFloor: res.activeTowerFloor,
+      });
+      setHomeMeta({
+        name: EMPIRE_TOWER_PRESET.name,
+        totalAreaSqm: res.totalAreaSqm,
+        level1Area: res.level1Area,
+        level2Area: res.level2Area,
+        stories: res.stories,
+      });
+      setState((prev) => ({
+        ...prev,
+        viewMode: 'exterior',
+        selectedTowerFloor: res.activeTowerFloor,
+      }));
+    } else if (currentBlueprint) {
+      const res = viewer.loadBlueprint(
+        currentBlueprint,
+        currentBlueprint.siteContext ? 'satellite' : 'studio'
+      );
+      setActiveRooms(res.rooms);
+      setVerificationReport(res.verificationReport ?? null);
+    }
+
     return () => {
       viewer.dispose();
       viewerRef.current = null;
     };
-  }, []);
+  }, [showHome]);
 
   // Sync React state changes into the Three.js controller without tearing down the canvas
   useEffect(() => {
+    if (showHome) return;
     viewerRef.current?.updateState(state);
-  }, [state]);
+  }, [state, showHome]);
 
   // Guided auto-tour progression
   useEffect(() => {
@@ -706,6 +748,31 @@ export default function App() {
     ]
   );
 
+  const handleEnterStudio = useCallback((intent: StudioLaunchIntent) => {
+    pendingLaunchRef.current = intent;
+    setShowGenerator(intent === 'generate' || intent === 'import');
+    if (intent === 'generate') setGeneratorTab('generate');
+    if (intent === 'import') setGeneratorTab('import');
+    setShowSiteMap(intent === 'site-map');
+    setShowArchitectChat(intent === 'ai-chat');
+    if (intent === 'export') {
+      setStudioTab('blender');
+      setShowStudioModal(true);
+    } else {
+      setShowStudioModal(false);
+    }
+    setShowHome(false);
+  }, []);
+
+  if (showHome) {
+    return (
+      <HomePage
+        onEnterStudio={handleEnterStudio}
+        savedCount={savedBlueprints.length}
+      />
+    );
+  }
+
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#14171c] select-none">
       {/* Compact Google Maps Platform Quota Notice (only when quota event fires) */}
@@ -757,9 +824,14 @@ export default function App() {
 
       {/* Minimal Top-Left Architectural Title & Unboxed Specs */}
       <header className="pointer-events-none fixed top-4 left-5 z-10 flex flex-col gap-0.5">
-        <h1 className="font-display text-lg font-semibold tracking-tight text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.45)]">
+        <button
+          type="button"
+          onClick={() => setShowHome(true)}
+          title="Return to Atelier Plan Home"
+          className="pointer-events-auto w-fit text-left font-display text-lg font-semibold tracking-tight text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.45)] transition-colors hover:text-[#f7d9ab]"
+        >
           Atelier Plan
-        </h1>
+        </button>
         <p className="text-xs text-[#e2ded7]/85 drop-shadow-[0_1px_4px_rgba(0,0,0,0.5)]">
           {homeMeta.name}
           <span aria-hidden="true" className="mx-1.5 text-[#d9a460]">·</span>

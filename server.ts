@@ -15,6 +15,7 @@ import {
 import { createZipBuffer } from './server/zipWriter';
 import { runArchitectBrain } from './src/scene/architectBrain';
 import { solveCanonicalBuilding } from './src/scene/canonicalSolver';
+import { runArchitectAgent, type IncomingAgentMessage } from './server/architectAgent';
 import type { ArchitecturalBlueprint } from './src/data/blueprintTypes';
 
 const ARCHITECT_BRAIN_RULES =
@@ -1535,6 +1536,82 @@ app.post('/api/brain/solve', express.json({ limit: '512kb' }), (req, res) => {
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unable to solve building geometry.';
     res.status(400).json({ error: message });
+  }
+});
+
+// Conversational Architect AI Studio Agent (SSE stream: thinking, real tool execution, live 3D actions, reply)
+app.post('/api/architect-agent', express.json({ limit: '6mb' }), async (req, res) => {
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(503).json({
+      error: 'Gemini API key is not configured yet in Settings > Secrets.',
+    });
+    return;
+  }
+
+  const body = req.body as Record<string, unknown> | undefined;
+  const rawMessages = Array.isArray(body?.messages) ? body.messages : [];
+  const messages: IncomingAgentMessage[] = rawMessages
+    .filter((m): m is Record<string, unknown> => Boolean(m) && typeof m === 'object')
+    .map((m) => ({
+      role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+      text: typeof m.text === 'string' ? m.text.trim().slice(0, 6000) : '',
+    }))
+    .filter((m) => m.text.length > 0);
+
+  if (messages.length === 0 || messages[messages.length - 1].role !== 'user') {
+    res.status(400).json({ error: 'Send a non-empty message to Atelier AI.' });
+    return;
+  }
+
+  const currentBlueprint =
+    body?.currentBlueprint && typeof body.currentBlueprint === 'object'
+      ? (body.currentBlueprint as ArchitecturalBlueprint)
+      : null;
+
+  let imageAttachment: { mimeType: string; data: string } | null = null;
+  if (typeof body?.imageDataUrl === 'string' && body.imageDataUrl.trim()) {
+    const m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(
+      body.imageDataUrl.trim()
+    );
+    if (m) {
+      const buf = Buffer.from(m[2], 'base64');
+      if (buf.byteLength > 0 && buf.byteLength <= 4_000_000) {
+        imageAttachment = { mimeType: m[1], data: m[2] };
+      }
+    }
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  let closed = false;
+  req.on('close', () => {
+    closed = true;
+  });
+
+  const emit = (evt: { event: string; data: unknown }) => {
+    if (closed) return;
+    res.write(`event: ${evt.event}\ndata: ${JSON.stringify(evt.data)}\n\n`);
+  };
+
+  try {
+    await runArchitectAgent({
+      ai,
+      messages,
+      currentBlueprint,
+      imageAttachment,
+      sanitizeBlueprint: (raw) => sanitizeBlueprint(raw) as ArchitecturalBlueprint,
+      emit,
+    });
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : 'Unable to reach Atelier AI right now.';
+    console.error('[architect-agent error]', message);
+    emit({ event: 'error', data: { error: message } });
+  } finally {
+    if (!closed) res.end();
   }
 });
 

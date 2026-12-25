@@ -396,3 +396,63 @@ export const PROMPT_INSPIRATIONS: Array<{ label: string; prompt: string }> = [
       'Breezy two-story coastal contemporary villa with cedar cladding, shed roof, glossy marble floors, huge pool terrace, panoramic lounge, primary suite with soaking tub, guest bedroom, and dusk lighting.',
   },
 ];
+
+export interface AgentToolTrace {
+  id: string;
+  name: string;
+  label: string;
+  status: 'done' | 'error';
+  summary: string;
+}
+
+export type AgentUiAction =
+  | {
+      type: 'apply_blueprint';
+      blueprint: ArchitecturalBlueprint;
+      saveNew: boolean;
+      startBuildRail?: boolean;
+    }
+  | {
+      type: 'set_view_mode';
+      viewMode: 'exterior' | 'street' | 'cutaway' | 'level1' | 'level2' | 'top';
+    }
+  | {
+      type: 'set_lighting_preset';
+      preset: LightingPresetId;
+    }
+  | {
+      type: 'set_interior_theme';
+      theme: InteriorThemeId;
+    }
+  | {
+      type: 'set_build_stage';
+      stage: BrainBuildStage | null;
+    }
+  | {
+      type: 'focus_room';
+      roomQuery: string;
+    }
+  | {
+      type: 'open_studio_tab';
+      tab: 'blender' | 'qc' | 'higgsfield';
+    };
+
+export interface AgentMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  imageDataUrl?: string;
+  thinking?: string;
+  tools?: AgentToolTrace[];
+  actions?: AgentUiAction[];
+  createdAt: string;
+  error?: boolean;
+}
+
+export interface AgentConversation {
+  id: string;
+  title: string;
+  messages: AgentMessage[];
+  updatedAt: string;
+}
+

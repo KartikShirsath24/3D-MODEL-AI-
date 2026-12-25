@@ -5,6 +5,7 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Compass,
   ExternalLink,
   FileUp,
   Film,
@@ -26,6 +27,7 @@ import {
 } from './data/buildingData';
 import {
   INTERIOR_THEMES,
+  type AgentUiAction,
   type ArchitecturalBlueprint,
   type BrainBuildStage,
   type InteriorThemeId,
@@ -41,6 +43,7 @@ import {
 } from './scene/viewer';
 import { ControlDock } from './components/ControlDock';
 import { ArchitectBuildRail } from './components/ArchitectBuildRail';
+import { AtelierAIChat } from './components/AtelierAIChat';
 import { FloorplanMiniMap } from './components/FloorplanMiniMap';
 import {
   AIGeneratorModal,
@@ -94,6 +97,7 @@ export default function App() {
   const [showGenerator, setShowGenerator] = useState(false);
   const [showSiteMap, setShowSiteMap] = useState(false);
   const [showStudioModal, setShowStudioModal] = useState(false);
+  const [showArchitectChat, setShowArchitectChat] = useState(false);
   const [studioTab, setStudioTab] = useState<StudioPipelineTab>('blender');
   const [showSiteBrief, setShowSiteBrief] = useState(false);
   const [dismissedPlanAlertId, setDismissedPlanAlertId] = useState<string | null>(null);
@@ -592,6 +596,116 @@ export default function App() {
     }
   }, [currentBlueprint, homeMeta.name]);
 
+  const handleExecuteAgentAction = useCallback(
+    (action: AgentUiAction) => {
+      if (action.type === 'apply_blueprint') {
+        const bp = action.blueprint;
+        const result = viewerRef.current?.loadBlueprint(
+          bp,
+          bp.siteContext ? 'satellite' : state.siteGroundMode,
+          { preserveCamera: !action.saveNew }
+        );
+        const merged: ArchitecturalBlueprint = {
+          ...bp,
+          canonicalSpec: result?.canonicalSpec ?? bp.canonicalSpec,
+          verificationReport: result?.verificationReport ?? bp.verificationReport,
+        };
+        setCurrentBlueprint(merged);
+        if (result) {
+          setActiveRooms(result.rooms);
+          setVerificationReport(result.verificationReport ?? null);
+          setTowerMeta({
+            isTower: result.isTower,
+            towerFloors: result.towerFloors,
+            activeTowerFloor: result.activeTowerFloor,
+          });
+          setHomeMeta({
+            name: merged.name,
+            totalAreaSqm: result.totalAreaSqm,
+            level1Area: result.level1Area,
+            level2Area: result.level2Area,
+            stories: result.stories,
+          });
+        }
+        if (action.saveNew) {
+          setSavedBlueprints((prev) => {
+            const storableBp: ArchitecturalBlueprint = merged.siteContext
+              ? { ...merged, siteContext: { ...merged.siteContext, places: [] } }
+              : merged;
+            const next = [storableBp, ...prev.filter((item) => item.id !== merged.id)].slice(0, 6);
+            try {
+              window.localStorage.setItem(SAVED_STORAGE_KEY, JSON.stringify(next));
+            } catch {
+              // Ignore storage quota errors
+            }
+            return next;
+          });
+        }
+        if (action.startBuildRail) {
+          setBrainAutoRun(false);
+          setBrainStage(1);
+          viewerRef.current?.setBuildStage(1);
+          focusCameraForBrainStage(1, merged);
+        }
+        const preset = LIGHTING_PRESETS.find((p) => p.id === merged.palette.lightingPreset);
+        if (preset) {
+          setState((prev) => ({
+            ...prev,
+            interiorTheme: merged.interiorTheme ?? prev.interiorTheme,
+            lightingPreset: preset.id,
+            sunAzimuth: preset.azimuth,
+            sunElevation: preset.elevation,
+            timeHours: preset.timeHours,
+            interiorLights: preset.interiorLights,
+            interiorDimmer: preset.interiorDimmer,
+            exposure: preset.exposure,
+          }));
+        }
+      } else if (action.type === 'set_view_mode') {
+        setState((prev) => ({
+          ...prev,
+          viewMode: action.viewMode,
+          walkMode: false,
+          tourPlaying: false,
+        }));
+      } else if (action.type === 'set_lighting_preset') {
+        handleSelectPreset(action.preset);
+      } else if (action.type === 'set_interior_theme') {
+        handleSelectInteriorTheme(action.theme);
+      } else if (action.type === 'set_build_stage') {
+        setBrainAutoRun(false);
+        setBrainStage(action.stage);
+        viewerRef.current?.setBuildStage(action.stage);
+        if (action.stage !== null) {
+          focusCameraForBrainStage(action.stage, currentBlueprint);
+        } else {
+          setState((prev) => ({ ...prev, viewMode: 'exterior' }));
+        }
+      } else if (action.type === 'focus_room') {
+        const q = action.roomQuery.toLowerCase();
+        const match = activeRooms.find(
+          (r) =>
+            r.id.toLowerCase().includes(q) ||
+            r.name.toLowerCase().includes(q) ||
+            r.shortLabel.toLowerCase().includes(q)
+        );
+        if (match) selectRoom(match.id);
+      } else if (action.type === 'open_studio_tab') {
+        setStudioTab(action.tab);
+        setShowStudioModal(true);
+      }
+    },
+    [
+      state.siteGroundMode,
+      activeRooms,
+      currentBlueprint,
+      focusCameraForBrainStage,
+      handleSelectPreset,
+      handleSelectInteriorTheme,
+      selectRoom,
+    ]
+  );
+
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#14171c] select-none">
       {/* Compact Google Maps Platform Quota Notice (only when quota event fires) */}
@@ -733,7 +847,7 @@ export default function App() {
       </header>
 
       {/* Interactive "Choose your floor" & "Choose your flat" Selector for High-Rise Residential Towers */}
-      {towerMeta.isTower && !dockCollapsed && (
+      {towerMeta.isTower && !dockCollapsed && !showArchitectChat && (
         <aside
           aria-label="Choose your floor and flat"
           className="fixed top-[68px] right-4 z-20 flex w-[134px] flex-col gap-2 rounded-xl border border-white/12 p-2.5 text-[#f3f1ed] shadow-2xl"
@@ -860,6 +974,18 @@ export default function App() {
         >
           <MapPin className="h-3.5 w-3.5 text-[#d9a460]" />
           <span>Site Map</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowArchitectChat((s) => !s)}
+          className={`flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+            showArchitectChat
+              ? 'border-[#d9a460] bg-[#d9a460] text-[#14171c]'
+              : 'border-[#d9a460]/65 bg-[#111419]/92 text-[#f7d9ab] hover:border-[#d9a460] hover:bg-[#1a1f27]'
+          }`}
+        >
+          <Compass className="h-3.5 w-3.5" />
+          <span>Atelier AI</span>
         </button>
         <button
           type="button"
@@ -1304,6 +1430,18 @@ export default function App() {
           viewerRef={viewerRef}
           onLoadEmpireTower={() => applyBlueprint(EMPIRE_TOWER_PRESET, false)}
           onClose={() => setShowStudioModal(false)}
+        />
+      )}
+      {/* Atelier AI — Conversational Architect & BIM Co-Pilot */}
+      {showArchitectChat && (
+        <AtelierAIChat
+          buildingName={homeMeta.name}
+          currentBlueprint={currentBlueprint}
+          onExecuteAction={handleExecuteAgentAction}
+          onCaptureViewport={() =>
+            viewerRef.current?.captureSnapshot('image/jpeg', 0.82) ?? null
+          }
+          onClose={() => setShowArchitectChat(false)}
         />
       )}
     </main>

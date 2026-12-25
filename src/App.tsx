@@ -4,6 +4,7 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Clapperboard,
   ExternalLink,
   FileUp,
   Map,
@@ -39,6 +40,7 @@ import {
   type GeneratorModalTab,
 } from './components/AIGeneratorModal';
 import { SiteMapModal } from './components/SiteMapModal';
+import { StudioModal } from './components/StudioModal';
 
 const SAVED_STORAGE_KEY = 'atelier-plan-saved-v1';
 
@@ -81,6 +83,7 @@ export default function App() {
   const [showFloorplan, setShowFloorplan] = useState(false);
   const [showGenerator, setShowGenerator] = useState(false);
   const [showSiteMap, setShowSiteMap] = useState(false);
+  const [showStudio, setShowStudio] = useState(false);
   const [showSiteBrief, setShowSiteBrief] = useState(false);
   const [siteGroundStatus, setSiteGroundStatus] = useState<{
     loading: boolean;
@@ -946,6 +949,19 @@ export default function App() {
           }
           onClose={() => setShowSiteMap(false)}
           onGenerated={(bp) => applyBlueprint(bp, true)}
+        />
+      )}
+
+      {showStudio && (
+        <StudioModal
+          currentBlueprint={currentBlueprint}
+          interiorTheme={state.interiorTheme}
+          activeTowerFloor={state.selectedTowerFloor}
+          onClose={() => setShowStudio(false)}
+          onSyncGlb={async (url) => {
+            await viewerRef.current?.loadSyncedGlb(url);
+          }}
+          onResetGlb={() => viewerRef.current?.clearSyncedGlb()}
         />
       )}
     </main>

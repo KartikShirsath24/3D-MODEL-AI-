@@ -5,11 +5,13 @@ import fs from 'fs';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { parseDxfToBlueprint, parseSvgToBlueprint } from './server/cadParser';
+import { createStudioRouter } from './server/studioRoutes';
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 
 app.disable('x-powered-by');
+app.use('/api', createStudioRouter());
 const smallJsonParser = express.json({ limit: '16kb' });
 
 // Shared server-side Gemini client

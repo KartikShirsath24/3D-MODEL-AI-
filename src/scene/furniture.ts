@@ -585,57 +585,112 @@ export function createPlanter(m: ArchitecturalMaterials, scale = 1): THREE.Group
 export function createArchitecturalTree(m: ArchitecturalMaterials, height = 5.4, seed = 1): THREE.Group {
   const g = new THREE.Group();
   const s = height / 5.2;
-  const trunkH = height * 0.45;
-  // Slightly flared trunk base + upper stem
-  g.add(cyl(0.11 * s, 0.24 * s, trunkH, 10, m.trunk, 0, trunkH / 2, 0));
-  // 5 organic spreading main & secondary limbs
-  for (let b = 0; b < 5; b++) {
-    const ang = (b * Math.PI * 2) / 5 + seed * 0.65;
-    const len = height * (0.28 + (b % 2) * 0.08);
-    const tilt = 0.48 + (b % 3) * 0.1;
-    const limb = cyl(
-      0.032 * s,
-      0.075 * s,
-      len,
-      7,
-      m.trunk,
-      Math.cos(ang) * len * 0.28,
-      trunkH * (0.86 + (b % 2) * 0.08),
-      Math.sin(ang) * len * 0.28
-    );
+  const trunkH = height * 0.44;
+  let rngState = (seed * 1664525 + 1013904223) >>> 0;
+  const rand = () => {
+    rngState = (rngState * 1664525 + 1013904223) >>> 0;
+    return rngState / 4294967296;
+  };
+
+  // Tapered slightly leaning trunk
+  const trunk = cyl(0.095 * s, 0.24 * s, trunkH, 10, m.trunk, 0, trunkH / 2, 0);
+  trunk.rotation.z = (rand() - 0.5) * 0.08;
+  g.add(trunk);
+
+  // Build individual diamond leaf-blade geometry (instanced for fast WebGL!)
+  const leafShape = new THREE.Shape();
+  leafShape.moveTo(0, 0);
+  leafShape.quadraticCurveTo(0.09 * s, 0.14 * s, 0, 0.34 * s);
+  leafShape.quadraticCurveTo(-0.09 * s, 0.14 * s, 0, 0);
+  const leafGeo = new THREE.ShapeGeometry(leafShape, 2);
+  const leafMat = m.foliage.clone();
+  leafMat.side = THREE.DoubleSide;
+  leafMat.color.setHex(0xffffff);
+  g.userData.ownedMaterials = [leafMat];
+
+  const leafMatrices: THREE.Matrix4[] = [];
+  const leafColors: THREE.Color[] = [];
+  const dummy = new THREE.Object3D();
+  const tmpColor = new THREE.Color();
+
+  const branchTips: THREE.Vector3[] = [];
+  // 6 organic spreading main limbs + secondary forked branches
+  for (let b = 0; b < 6; b++) {
+    const ang = (b * Math.PI * 2) / 6 + seed * 0.55 + (rand() - 0.5) * 0.28;
+    const len = height * (0.28 + rand() * 0.14);
+    const tilt = 0.52 + rand() * 0.28;
+    const bx = Math.cos(ang) * len * 0.3;
+    const bz = Math.sin(ang) * len * 0.3;
+    const by = trunkH * (0.82 + rand() * 0.16);
+    const limb = cyl(0.028 * s, 0.072 * s, len, 7, m.trunk, bx, by, bz);
     limb.rotation.z = -Math.cos(ang) * tilt;
     limb.rotation.x = Math.sin(ang) * tilt;
     g.add(limb);
-  }
-  // Multi-tiered lush foliage clusters with subtle sunlit hue shifts
-  const canopyDefs: Array<[number, number, number, number, number]> = [
-    [0, trunkH + 1.15, 0, 1.38, 0.8],
-    [0.92, trunkH + 0.68, 0.52, 0.98, 0.7],
-    [-0.86, trunkH + 0.76, 0.56, 0.94, 0.74],
-    [0.28, trunkH + 0.64, -0.88, 1.02, 0.72],
-    [-0.68, trunkH + 1.38, -0.24, 0.88, 0.72],
-    [0.58, trunkH + 1.52, -0.14, 0.78, 0.68],
-    [-0.28, trunkH + 1.68, 0.46, 0.72, 0.66],
-    [0.72, trunkH + 1.12, -0.58, 0.74, 0.68],
-    [-0.88, trunkH + 0.95, -0.56, 0.68, 0.72],
-    [0.05, trunkH + 0.85, 0.96, 0.76, 0.68],
-  ];
-  for (let i = 0; i < canopyDefs.length; i++) {
-    const [cx, cy, cz, r, sy] = canopyDefs[i];
-    const puffMat = m.foliage.clone();
-    puffMat.color.offsetHSL(
-      ((i + seed) % 3 - 1) * 0.018,
-      (i % 2 === 0 ? 0.03 : -0.02),
-      cy > trunkH + 1.2 ? 0.045 : -0.025
+
+    const tipX = Math.cos(ang) * len * 0.62;
+    const tipZ = Math.sin(ang) * len * 0.62;
+    const tipY = by + Math.cos(tilt) * len * 0.52;
+    branchTips.push(new THREE.Vector3(tipX, tipY, tipZ));
+
+    // Secondary twig
+    const sa = ang + (rand() - 0.5) * 0.85;
+    const sLen = len * 0.52;
+    const twig = cyl(
+      0.014 * s,
+      0.03 * s,
+      sLen,
+      5,
+      m.trunk,
+      tipX + Math.cos(sa) * sLen * 0.26,
+      tipY + sLen * 0.24,
+      tipZ + Math.sin(sa) * sLen * 0.26
     );
-    const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(r * s, 1), puffMat);
-    puff.position.set(cx * s, cy * s * 0.94, cz * s);
-    puff.scale.set(1.08, sy, 1.04);
-    puff.rotation.set(seed * 0.5 + i, i * 0.9, 0);
-    puff.castShadow = true;
-    puff.receiveShadow = true;
-    g.add(puff);
+    twig.rotation.z = -Math.cos(sa) * 0.65;
+    twig.rotation.x = Math.sin(sa) * 0.65;
+    g.add(twig);
+    branchTips.push(new THREE.Vector3(tipX + Math.cos(sa) * sLen * 0.45, tipY + sLen * 0.45, tipZ + Math.sin(sa) * sLen * 0.45));
   }
+  branchTips.push(new THREE.Vector3(0, trunkH * 1.05 + 1.35 * s, 0));
+
+  // Scatter angled leaf cards around every branch tip
+  for (const tip of branchTips) {
+    const perTip = 24;
+    for (let i = 0; i < perTip; i++) {
+      const r = (0.18 + rand() * 0.88) * s;
+      const theta = rand() * Math.PI * 2;
+      const phi = (rand() - 0.32) * Math.PI * 0.65;
+      dummy.position.set(
+        tip.x + Math.cos(theta) * Math.cos(phi) * r,
+        tip.y + Math.sin(phi) * r * 0.68,
+        tip.z + Math.sin(theta) * Math.cos(phi) * r
+      );
+      dummy.rotation.set(
+        (rand() - 0.5) * 2.2,
+        rand() * Math.PI * 2,
+        (rand() - 0.5) * 1.8
+      );
+      const sc = 0.72 + rand() * 0.85;
+      dummy.scale.set(sc, sc * (0.9 + rand() * 0.4), sc);
+      dummy.updateMatrix();
+      leafMatrices.push(dummy.matrix.clone());
+
+      // Sunlit crown highlights vs darker inner leaves
+      const lightShift = dummy.position.y > trunkH + 1.15 * s ? 0.06 : -0.04;
+      tmpColor.setHSL(0.24 + (rand() - 0.5) * 0.05, 0.36 + rand() * 0.14, 0.32 + rand() * 0.12 + lightShift);
+      leafColors.push(tmpColor.clone());
+    }
+  }
+
+  const leaves = new THREE.InstancedMesh(leafGeo, leafMat, leafMatrices.length);
+  for (let i = 0; i < leafMatrices.length; i++) {
+    leaves.setMatrixAt(i, leafMatrices[i]);
+    leaves.setColorAt(i, leafColors[i]);
+  }
+  leaves.instanceMatrix.needsUpdate = true;
+  if (leaves.instanceColor) leaves.instanceColor.needsUpdate = true;
+  leaves.castShadow = true;
+  leaves.receiveShadow = true;
+  g.add(leaves);
   return g;
 }
 

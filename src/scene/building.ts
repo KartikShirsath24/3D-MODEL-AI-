@@ -905,6 +905,10 @@ export function buildArchitecturalModel(
         const mesh = obj as THREE.Mesh;
         mesh.geometry.dispose();
       }
+      const owned = obj.userData?.ownedMaterials as THREE.Material[] | undefined;
+      if (Array.isArray(owned)) {
+        owned.forEach((mat) => mat.dispose());
+      }
     });
     proxyMat.dispose();
   };

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   LEVEL1_Y,
   LEVEL2_Y,
@@ -21,7 +21,7 @@ import { buildArchitecturalModel } from './building';
 import { buildFromBlueprint } from './parametricBuilder';
 import { buildNeighborhood } from './neighborhood';
 import { createSiteGroundManager } from './siteGround';
-import { applyInteriorLighting, createLightingRig } from './lighting';
+import { applyInteriorLighting, createLightingRig, createOutdoorEnvTexture } from './lighting';
 
 export interface ProjectedLabel {
   id: string;
@@ -104,6 +104,9 @@ export class ArchitecturalViewer {
   private activeInteriorTheme: InteriorThemeId = 'ivory-walnut';
   private activeCoords: { lat: number; lng: number } | null = null;
   private lastGroundKey = '';
+  private envMode: 'day' | 'golden' | 'night' = 'golden';
+  private envTex: THREE.Texture | null = null;
+  private syncedGlbGroup: THREE.Group | null = null;
   private frameId = 0;
   private renderBusy = false;
   private renderDirty = false;
@@ -146,12 +149,16 @@ export class ArchitecturalViewer {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
-    // Scene & Environment
+    // Scene & Outdoor Sky-Matched PMREM Environment (replaces indoor RoomEnvironment)
     this.scene = new THREE.Scene();
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environment = envTex;
-    pmrem.dispose();
+    this.envMode =
+      initialState.lightingPreset === 'night' || initialState.lightingPreset === 'dusk'
+        ? 'night'
+        : initialState.lightingPreset === 'golden'
+          ? 'golden'
+          : 'day';
+    this.envTex = createOutdoorEnvTexture(this.renderer, this.envMode);
+    this.scene.environment = this.envTex;
 
     // Camera
     this.camera = new THREE.PerspectiveCamera(44, width / height, 0.15, 760);
@@ -361,6 +368,20 @@ export class ArchitecturalViewer {
     }
 
     this.syncSiteGround(useRealGround, s.siteGroundMode);
+
+    // Sync outdoor PMREM environment to time-of-day preset
+    const nextEnvMode: 'day' | 'golden' | 'night' =
+      s.lightingPreset === 'night' || s.lightingPreset === 'dusk'
+        ? 'night'
+        : s.lightingPreset === 'golden'
+          ? 'golden'
+          : 'day';
+    if (nextEnvMode !== this.envMode && !this.isSoftwareGl) {
+      this.envMode = nextEnvMode;
+      this.envTex?.dispose();
+      this.envTex = createOutdoorEnvTexture(this.renderer, nextEnvMode);
+      this.scene.environment = this.envTex;
+    }
 
     // Lighting & atmosphere
     this.lighting.update({
@@ -885,11 +906,52 @@ export class ArchitecturalViewer {
     this.siteGround.dispose();
     this.neighborhood.dispose();
     this.building.dispose();
+    this.clearSyncedGlb();
+    this.envTex?.dispose();
+    this.envTex = null;
     this.materials.disposeAll();
     this.textures.disposeAll();
     this.renderer.dispose();
     if (dom.parentNode === this.container) {
       this.container.removeChild(dom);
     }
+  }
+
+  public clearSyncedGlb() {
+    if (!this.syncedGlbGroup) return;
+    this.scene.remove(this.syncedGlbGroup);
+    this.syncedGlbGroup.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (m.isMesh) {
+        m.geometry?.dispose();
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        mats.forEach((mat) => mat?.dispose?.());
+      }
+    });
+    this.syncedGlbGroup = null;
+    this.building.root.visible = true;
+    this.requestRender();
+  }
+
+  /**
+   * Loads an approved Blender-exported .glb model into the interactive WebGL viewport,
+   * synchronizing exact studio geometry & PBR materials with real-time navigation.
+   */
+  public async loadSyncedGlb(url: string): Promise<void> {
+    const loader = new GLTFLoader();
+    const gltf = await loader.loadAsync(url);
+    this.clearSyncedGlb();
+    const group = gltf.scene;
+    group.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (m.isMesh) {
+        m.castShadow = true;
+        m.receiveShadow = true;
+      }
+    });
+    this.syncedGlbGroup = group;
+    this.building.root.visible = false;
+    this.scene.add(group);
+    this.requestRender();
   }
 }

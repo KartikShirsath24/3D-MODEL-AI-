@@ -89,7 +89,8 @@ export function createLightingRig(
   // Main Sun Key Directional Light (only shadow caster for clean performance)
   const sunLight = new THREE.DirectionalLight(0xfff3de, 2.6);
   sunLight.castShadow = !isSoftwareGl;
-  sunLight.shadow.mapSize.set(2048, 2048);
+  const shadowRes = isSoftwareGl ? 1024 : 4096;
+  sunLight.shadow.mapSize.set(shadowRes, shadowRes);
   let sunRadius = 42;
   const applyShadowBounds = (isTower: boolean) => {
     const d = isTower ? 54 : 28;
@@ -103,8 +104,8 @@ export function createLightingRig(
     sunLight.shadow.camera.updateProjectionMatrix();
     sunLight.position.copy(_sunDir).multiplyScalar(sunRadius);
   };
-  sunLight.shadow.bias = -0.00045;
-  sunLight.shadow.normalBias = 0.04;
+  sunLight.shadow.bias = -0.00028;
+  sunLight.shadow.normalBias = 0.025;
   applyShadowBounds(false);
   scene.add(sunLight);
 
@@ -240,3 +241,73 @@ export function applyInteriorLighting(
   materials.emissiveFire.emissiveIntensity = enabled ? 1.2 + 1.8 * mult : 0.9;
   materials.emissivePool.emissiveIntensity = enabled ? 0.35 + 1.6 * mult : 0.08;
 }
+
+/**
+ * Generates an outdoor sky/horizon/ground bounce environment cubemap via PMREM
+ * so glazing, water, bronze mullions, and Calacatta marble reflect authentic
+ * daylight/golden-hour/dusk skies rather than an indoor studio box.
+ */
+export function createOutdoorEnvTexture(
+  renderer: THREE.WebGLRenderer,
+  mode: 'day' | 'golden' | 'night' = 'golden'
+): THREE.Texture {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+
+  const envScene = new THREE.Scene();
+  const topCol = mode === 'night' ? 0x0b1224 : mode === 'golden' ? 0x3b588c : 0x4b82bd;
+  const horCol = mode === 'night' ? 0x1b273d : mode === 'golden' ? 0xf0b284 : 0xdde9f2;
+  const gndCol = mode === 'night' ? 0x14171c : mode === 'golden' ? 0x5c5244 : 0x626658;
+  const sunCol = mode === 'night' ? 0x9cb4db : mode === 'golden' ? 0xffd092 : 0xfff8ea;
+
+  const skySphere = new THREE.Mesh(
+    new THREE.SphereGeometry(24, 24, 16),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      uniforms: {
+        uTop: { value: new THREE.Color(topCol) },
+        uHor: { value: new THREE.Color(horCol) },
+        uGnd: { value: new THREE.Color(gndCol) },
+      },
+      vertexShader: `
+        varying vec3 vPos;
+        void main() {
+          vPos = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uTop;
+        uniform vec3 uHor;
+        uniform vec3 uGnd;
+        varying vec3 vPos;
+        void main() {
+          float y = normalize(vPos).y;
+          vec3 col = y >= 0.0
+            ? mix(uHor, uTop, pow(y, 0.55))
+            : mix(uHor * 0.72, uGnd, clamp(-y * 2.2, 0.0, 1.0));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    })
+  );
+  envScene.add(skySphere);
+
+  // Bright solar reflection disc for crisp specular glints on glass & water
+  const sunDisc = new THREE.Mesh(
+    new THREE.CircleGeometry(mode === 'golden' ? 2.6 : 1.8, 24),
+    new THREE.MeshBasicMaterial({ color: sunCol })
+  );
+  sunDisc.position.set(mode === 'golden' ? -14 : 10, mode === 'golden' ? 6.5 : 14, mode === 'golden' ? -10 : 8);
+  sunDisc.lookAt(0, 0, 0);
+  envScene.add(sunDisc);
+
+  const rt = pmrem.fromScene(envScene, 0.035);
+  skySphere.geometry.dispose();
+  (skySphere.material as THREE.Material).dispose();
+  sunDisc.geometry.dispose();
+  (sunDisc.material as THREE.Material).dispose();
+  pmrem.dispose();
+  return rt.texture;
+}
+

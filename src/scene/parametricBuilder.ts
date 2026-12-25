@@ -384,62 +384,52 @@ function buildTowerFromBlueprint(
     localMaterials
   );
 
-  // Crisp precision architectural facade materials (zero stucco muddiness, zero alpha-sort flicker!)
-  const whiteFinMat = new THREE.MeshStandardMaterial({
-    color: 0xf0eee9,
-    roughness: 0.72,
-    metalness: 0.04,
-  });
-  const whiteSlabMat = new THREE.MeshStandardMaterial({
-    color: 0xe6e3dc,
-    roughness: 0.78,
-    metalness: 0.03,
-  });
-  const spandrelMat = new THREE.MeshStandardMaterial({
-    color: 0x3b3835,
-    roughness: 0.76,
-    metalness: 0.08,
-  });
-  const deepRecessMat = new THREE.MeshStandardMaterial({
-    color: 0x252321,
-    roughness: 0.88,
-    metalness: 0.05,
-  });
-  const cutCapMat = new THREE.MeshStandardMaterial({
-    color: 0x232528,
-    roughness: 0.92,
-    metalness: 0.02,
-  });
+  // Real textured PBR architectural facade materials (eliminates flat solid-color tower look)
+  const whiteFinMat = m.plaster.clone();
+  whiteFinMat.color.setHex(0xf2f0eb);
+  whiteFinMat.roughness = 0.78;
+  whiteFinMat.envMapIntensity = 0.72;
+  const whiteSlabMat = m.concrete.clone();
+  whiteSlabMat.color.setHex(0xe8e5de);
+  whiteSlabMat.roughness = 0.84;
+  whiteSlabMat.envMapIntensity = 0.65;
+  const spandrelMat = m.concrete.clone();
+  spandrelMat.color.setHex(0x413d39);
+  spandrelMat.roughness = 0.78;
+  spandrelMat.metalness = 0.08;
+  spandrelMat.envMapIntensity = 0.68;
+  const deepRecessMat = m.plasterDark.clone();
+  deepRecessMat.color.setHex(0x282623);
+  deepRecessMat.roughness = 0.9;
+  const cutCapMat = m.concrete.clone();
+  cutCapMat.color.setHex(0x232528);
+  cutCapMat.roughness = 0.94;
   const lobbyTileMat = m.travertine.clone();
   lobbyTileMat.color.set('#d5cfc4');
-  // Opaque reflective architectural glazing (eliminates depthWrite:false transparency sorting bugs!)
+  // Architectural sky-reflective tinted glazing with subtle clearcoat
   const towerGlassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x2d4354,
-    roughness: 0.08,
-    metalness: 0.7,
+    color: 0x365268,
+    roughness: 0.05,
+    metalness: 0.58,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
-    envMapIntensity: 1.35,
+    clearcoatRoughness: 0.03,
+    reflectivity: 1.0,
+    envMapIntensity: 1.65,
   });
   const litWindowMat = new THREE.MeshStandardMaterial({
     color: 0xf2dbb0,
     emissive: 0xe8b566,
-    emissiveIntensity: 0.65,
+    emissiveIntensity: 0.72,
     roughness: 0.25,
     metalness: 0.1,
   });
-  const roofGrassMat = new THREE.MeshStandardMaterial({
-    color: 0x567841,
-    roughness: 0.95,
-  });
-  const balconyDeckMat = new THREE.MeshStandardMaterial({
-    color: 0xc2b9ac,
-    roughness: 0.82,
-  });
-  const drivewayMat = new THREE.MeshStandardMaterial({
-    color: 0x474a50,
-    roughness: 0.92,
-  });
+  const roofGrassMat = m.grass.clone();
+  roofGrassMat.color.setHex(0x9fb886);
+  const balconyDeckMat = m.travertine.clone();
+  balconyDeckMat.color.setHex(0xc9bfb0);
+  const drivewayMat = m.concrete.clone();
+  drivewayMat.color.setHex(0x52555c);
+  drivewayMat.roughness = 0.92;
   localMaterials.push(
     whiteFinMat,
     whiteSlabMat,
@@ -1382,6 +1372,8 @@ function buildTowerFromBlueprint(
   const dispose = () => {
     root.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) (obj as THREE.Mesh).geometry.dispose();
+      const owned = obj.userData?.ownedMaterials as THREE.Material[] | undefined;
+      if (Array.isArray(owned)) owned.forEach((mat) => mat.dispose());
     });
     localMaterials.forEach((lm) => lm.dispose());
     localTextures.forEach((lt) => lt.dispose());
@@ -2232,6 +2224,8 @@ export function buildFromBlueprint(
       if ((obj as THREE.Mesh).isMesh) {
         (obj as THREE.Mesh).geometry.dispose();
       }
+      const owned = obj.userData?.ownedMaterials as THREE.Material[] | undefined;
+      if (Array.isArray(owned)) owned.forEach((mat) => mat.dispose());
     });
     localMaterials.forEach((lm) => lm.dispose());
     proxyMat.dispose();

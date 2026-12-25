@@ -636,6 +636,10 @@ export function buildNeighborhood(m: ArchitecturalMaterials): NeighborhoodAssemb
       if ((obj as THREE.Mesh).isMesh) {
         (obj as THREE.Mesh).geometry.dispose();
       }
+      const owned = obj.userData?.ownedMaterials as THREE.Material[] | undefined;
+      if (Array.isArray(owned)) {
+        owned.forEach((mat) => mat.dispose());
+      }
     });
     asphaltTex.dispose();
     drivewayTex.dispose();

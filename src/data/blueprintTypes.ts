@@ -53,7 +53,11 @@ export interface CadImportStats {
   fileName: string;
   wallCount: number;
   roomCount: number;
+  openingCount?: number;
+  columnCount?: number;
   detectedUnits?: string;
+  dimensionPreserved?: boolean;
+  warnings?: string[];
 }
 
 export interface SitePlaceCitation {

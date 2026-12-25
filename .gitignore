@@ -6,3 +6,19 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Python / Blender / Render pipeline outputs
+__pycache__/
+*.py[cod]
+*.blend
+*.blend1
+*.blend2
+*.exr
+*.hdr
+renders/
+exports/
+blender/output/
+data/*.sqlite*
+data/*.db*
+.qc_cache/
+

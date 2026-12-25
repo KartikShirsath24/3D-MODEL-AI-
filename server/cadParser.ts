@@ -71,12 +71,29 @@ export interface CadParseResult {
     cadRect?: [number, number, number, number];
   }>;
   cadWalls: ParsedCadSegment[];
+  cadOpenings?: Array<{
+    kind: 'door' | 'window';
+    x: number;
+    z: number;
+    width: number;
+    level: 1 | 2;
+  }>;
+  cadColumns?: Array<{
+    x: number;
+    z: number;
+    radius: number;
+    level: 1 | 2;
+  }>;
   cadStats: {
     format: 'DXF' | 'SVG';
     fileName: string;
     wallCount: number;
     roomCount: number;
+    openingCount?: number;
+    columnCount?: number;
     detectedUnits: string;
+    dimensionPreserved?: boolean;
+    warnings?: string[];
   };
 }
 
@@ -84,6 +101,7 @@ export interface CadParseOptions {
   stories?: 1 | 2 | null;
   hasPool?: boolean | null;
   fileName: string;
+  preserveScale?: boolean;
 }
 
 function cleanLabelText(raw: string): string {
@@ -194,21 +212,48 @@ function detectScale(rawW: number, rawD: number): { scale: number; units: string
   return { scale: 1.0, units: 'm' };
 }
 
+interface RawOpening {
+  kind: 'door' | 'window';
+  x: number;
+  y: number;
+  width: number;
+  layer: string;
+}
+
+interface RawColumn {
+  x: number;
+  y: number;
+  radius: number;
+  layer: string;
+}
+
+function inferLevelFromLayer(layer: string): 1 | 2 {
+  if (/(^|[-_ ])(l2|fl2|2f|lvl2|level2|upper|first|ff|second)([-_ ]|$)/i.test(layer)) {
+    return 2;
+  }
+  return 1;
+}
+
 function finalizeGeometry(
   format: 'DXF' | 'SVG',
   rawSegments: RawSegment[],
   rawLabels: RawLabel[],
-  opts: CadParseOptions
+  opts: CadParseOptions,
+  rawOpenings: RawOpening[] = [],
+  rawColumns: RawColumn[] = []
 ): CadParseResult {
   if (rawSegments.length === 0) {
     throw new Error(`No drawable wall lines or shapes were found in this ${format} file.`);
   }
 
+  const warnings: string[] = [];
+  const preserveScale = opts.preserveScale !== false;
+
   // Prefer wall layers when DXF carries mixed annotation/furniture layers
   const wallLayerRegex = /(wall|a-wall|struct|arch|shell|outline|perim|plan)/i;
   const wallTagged = rawSegments.filter((s) => wallLayerRegex.test(s.layer));
   const nonAnno = rawSegments.filter(
-    (s) => !/(dim|title|border|hatch|text|note|anno|grid|furn)/i.test(s.layer)
+    (s) => !/(dim|title|border|hatch|text|note|anno|grid|furn|door|win|glaz)/i.test(s.layer)
   );
   const chosen = wallTagged.length >= 4 ? wallTagged : nonAnno.length >= 4 ? nonAnno : rawSegments;
 
@@ -230,30 +275,42 @@ function finalizeGeometry(
   }
 
   const detected = format === 'DXF' ? detectScale(rawW, rawD) : { scale: 1, units: 'vector' };
-  let scaledW = rawW * detected.scale;
-  let scaledD = rawD * detected.scale;
+  const scaledW = rawW * detected.scale;
+  const scaledD = rawD * detected.scale;
 
-  // Fit smoothly inside our residential lot (11.5..17.5 m wide, 7.6..11.4 m deep) preserving aspect
-  const targetMaxW = 16.5;
-  const targetMaxD = 11.2;
-  const targetMinSpan = 11.5;
+  // Only rescale when preserveScale is explicitly disabled or geometry is degenerate (>120m or <2m)
   let fitFactor = 1.0;
-  if (scaledW > targetMaxW || scaledD > targetMaxD) {
-    fitFactor = Math.min(targetMaxW / scaledW, targetMaxD / scaledD);
-  } else if (Math.max(scaledW, scaledD) < targetMinSpan) {
-    fitFactor = Math.min(targetMaxW / scaledW, targetMaxD / scaledD, targetMinSpan / Math.max(scaledW, scaledD));
+  let dimensionPreserved = true;
+  if (!preserveScale) {
+    const targetMaxW = 16.5;
+    const targetMaxD = 11.2;
+    const targetMinSpan = 11.5;
+    if (scaledW > targetMaxW || scaledD > targetMaxD) {
+      fitFactor = Math.min(targetMaxW / scaledW, targetMaxD / scaledD);
+      dimensionPreserved = false;
+      warnings.push(`Drawing rescaled by ${fitFactor.toFixed(3)}x to fit preview lot bounds.`);
+    } else if (Math.max(scaledW, scaledD) < targetMinSpan) {
+      fitFactor = Math.min(targetMaxW / scaledW, targetMaxD / scaledD, targetMinSpan / Math.max(scaledW, scaledD));
+      dimensionPreserved = false;
+      warnings.push(`Drawing upscaled by ${fitFactor.toFixed(3)}x for preview legibility.`);
+    }
+  } else if (Math.max(scaledW, scaledD) > 120 || Math.max(scaledW, scaledD) < 2) {
+    warnings.push(
+      `Detected span (${scaledW.toFixed(2)}m × ${scaledD.toFixed(2)}m) looks unusual for units "${detected.units}"; original scale preserved.`
+    );
   }
 
   const totalScale = detected.scale * fitFactor;
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
 
-  const footprintWidth = Math.max(11.0, Math.min(17.5, Math.round(rawW * totalScale * 10) / 10));
-  const footprintDepth = Math.max(7.6, Math.min(11.6, Math.round(rawD * totalScale * 10) / 10));
+  const footprintWidth = Math.round(rawW * totalScale * 100) / 100;
+  const footprintDepth = Math.round(rawD * totalScale * 100) / 100;
 
   // Normalize segments into world meters (center 0,0) and deduplicate near-identical segments
   const seen = new Set<string>();
   const cadWalls: ParsedCadSegment[] = [];
+  let hasLevel2Layer = false;
   for (const s of chosen) {
     const x1 = Math.round((s.x1 - cx) * totalScale * 100) / 100;
     const z1 = Math.round((s.y1 - cy) * totalScale * 100) / 100;
@@ -278,20 +335,38 @@ function finalizeGeometry(
       Math.abs(Math.abs(z1) - footprintDepth / 2) < 0.45 &&
       Math.abs(Math.abs(z2) - footprintDepth / 2) < 0.45;
 
+    const wallLevel = inferLevelFromLayer(s.layer);
+    if (wallLevel === 2) hasLevel2Layer = true;
+
     cadWalls.push({
       x1,
       z1,
       x2,
       z2,
       thickness: isOuter || isOuterZ ? 0.22 : 0.14,
-      level: 1,
+      level: wallLevel,
     });
-    if (cadWalls.length >= 360) break;
+    if (cadWalls.length >= 480) break;
   }
 
   if (cadWalls.length === 0) {
     throw new Error(`No usable wall segments remained after scaling this ${format} file.`);
   }
+
+  // Normalize detected openings (doors/windows) and columns into world meters
+  const cadOpenings: NonNullable<CadParseResult['cadOpenings']> = rawOpenings.slice(0, 120).map((op) => ({
+    kind: op.kind,
+    x: Math.round((op.x - cx) * totalScale * 100) / 100,
+    z: Math.round((op.y - cy) * totalScale * 100) / 100,
+    width: Math.round(Math.max(0.5, op.width * totalScale) * 100) / 100,
+    level: inferLevelFromLayer(op.layer),
+  }));
+  const cadColumns: NonNullable<CadParseResult['cadColumns']> = rawColumns.slice(0, 120).map((col) => ({
+    x: Math.round((col.x - cx) * totalScale * 100) / 100,
+    z: Math.round((col.y - cy) * totalScale * 100) / 100,
+    radius: Math.round(Math.max(0.1, col.radius * totalScale) * 100) / 100,
+    level: inferLevelFromLayer(col.layer),
+  }));
 
   // Convert text annotations to typed rooms
   const rooms: CadParseResult['rooms'] = [];
@@ -326,7 +401,7 @@ function finalizeGeometry(
       id,
       name: titleCase(clean) || match.shortLabel,
       shortLabel: match.shortLabel,
-      level: 1,
+      level: inferLevelFromLayer(lbl.layer),
       type: match.type,
       description: match.desc,
       cadRect: [
@@ -336,11 +411,12 @@ function finalizeGeometry(
         Math.round(rz2 * 100) / 100,
       ],
     });
-    if (rooms.length >= 10) break;
+    if (rooms.length >= 16) break;
   }
 
   // Fallback room labels if the CAD file contained pure linework with zero room text
   if (rooms.length < 2) {
+    warnings.push('Few or no room labels detected in CAD file; default room zones assigned for navigation.');
     rooms.length = 0;
     const defaults: Array<{ id: string; name: string; shortLabel: string; type: RoomFunctionType; desc: string }> = [
       { id: 'living', name: 'Main Living Space', shortLabel: 'Living', type: 'living', desc: 'Open living area placed inside your imported CAD geometry.' },
@@ -360,12 +436,12 @@ function finalizeGeometry(
     });
   }
 
-  const stories: 1 | 2 = opts.stories === 2 ? 2 : 1;
+  const stories: 1 | 2 = opts.stories === 2 || hasLevel2Layer ? 2 : 1;
   const hasPool = typeof opts.hasPool === 'boolean' ? opts.hasPool : true;
 
-  // If user requested 2 stories on a single-sheet CAD drawing, duplicate upper walls cleanly
   const finalWalls = [...cadWalls];
-  if (stories === 2) {
+  if (stories === 2 && !hasLevel2Layer) {
+    warnings.push('Single-level drawing extruded to 2 stories by duplicating ground walls; upload a level-2 layer for exact upper geometry.');
     cadWalls.slice(0, 120).forEach((w) => {
       finalWalls.push({ ...w, level: 2 });
     });
@@ -395,12 +471,14 @@ function finalizeGeometry(
         description: 'Daylit upper gallery lounge overlooking the site.',
       },
     ];
-    rooms.push(...upperRooms.slice(0, Math.max(0, 10 - rooms.length)));
+    rooms.push(...upperRooms.slice(0, Math.max(0, 12 - rooms.length)));
   }
+
+  warnings.push('Wall thicknesses (0.22m exterior / 0.14m interior) inferred from perimeter proximity when not explicit in CAD.');
 
   return {
     name: baseNameFromFile(opts.fileName),
-    tagline: `Imported ${format} Plan · ${cadWalls.length} Walls`,
+    tagline: `Imported ${format} Plan · ${cadWalls.length} Walls · ${footprintWidth.toFixed(1)}×${footprintDepth.toFixed(1)}m`,
     stories,
     footprintWidth,
     footprintDepth,
@@ -422,12 +500,18 @@ function finalizeGeometry(
     },
     rooms,
     cadWalls: finalWalls,
+    ...(cadOpenings.length > 0 ? { cadOpenings } : {}),
+    ...(cadColumns.length > 0 ? { cadColumns } : {}),
     cadStats: {
       format,
       fileName: opts.fileName.slice(0, 64),
       wallCount: cadWalls.length,
       roomCount: rooms.length,
+      openingCount: cadOpenings.length,
+      columnCount: cadColumns.length,
       detectedUnits: `${detected.units}${fitFactor !== 1 ? ' (fit)' : ''}`,
+      dimensionPreserved,
+      warnings,
     },
   };
 }
@@ -449,18 +533,51 @@ export function parseDxfToBlueprint(text: string, opts: CadParseOptions): CadPar
   let layer = '0';
   let x1 = 0, y1 = 0, x2 = 0, y2 = 0;
   let flag70 = 0;
+  let radius = 0;
   let textVal = '';
+  let blockName = '';
   let polyVerts: Array<[number, number]> = [];
   let inPolyline = false;
   let pendingVx: number | null = null;
 
   const segments: RawSegment[] = [];
   const labels: RawLabel[] = [];
+  const openings: RawOpening[] = [];
+  const columns: RawColumn[] = [];
 
   const flushEntity = () => {
     if (!entityType) return;
     if (entityType === 'LINE') {
-      segments.push({ x1, y1, x2, y2, layer });
+      if (/(door|win|glaz)/i.test(layer)) {
+        openings.push({
+          kind: /win|glaz/i.test(layer) ? 'window' : 'door',
+          x: (x1 + x2) / 2,
+          y: (y1 + y2) / 2,
+          width: Math.hypot(x2 - x1, y2 - y1),
+          layer,
+        });
+      } else {
+        segments.push({ x1, y1, x2, y2, layer });
+      }
+    } else if (entityType === 'ARC' && radius > 0.25 && radius < 2.2) {
+      if (/(door|swing|a-door)/i.test(layer)) {
+        openings.push({ kind: 'door', x: x1, y: y1, width: radius, layer });
+      }
+    } else if (entityType === 'CIRCLE' && radius > 0.05 && radius < 1.2) {
+      if (/(col|struct|pillar|s-col)/i.test(layer)) {
+        columns.push({ x: x1, y: y1, radius, layer });
+      }
+    } else if (entityType === 'INSERT') {
+      const hint = `${layer} ${blockName}`;
+      if (/(door|win|glaz)/i.test(hint)) {
+        openings.push({
+          kind: /win|glaz/i.test(hint) ? 'window' : 'door',
+          x: x1,
+          y: y1,
+          width: 0.95,
+          layer,
+        });
+      }
     } else if (entityType === 'LWPOLYLINE' || entityType === 'SEQEND') {
       for (let i = 0; i + 1 < polyVerts.length; i++) {
         segments.push({
@@ -486,7 +603,9 @@ export function parseDxfToBlueprint(text: string, opts: CadParseOptions): CadPar
     entityType = '';
     layer = '0';
     flag70 = 0;
+    radius = 0;
     textVal = '';
+    blockName = '';
     x1 = 0; y1 = 0; x2 = 0; y2 = 0;
     pendingVx = null;
   };
@@ -527,6 +646,11 @@ export function parseDxfToBlueprint(text: string, opts: CadParseOptions): CadPar
 
     if (code === 8) {
       layer = val;
+    } else if (code === 2 && entityType === 'INSERT') {
+      blockName = val;
+    } else if (code === 40) {
+      const r = Number(val);
+      if (Number.isFinite(r)) radius = r;
     } else if (code === 70) {
       flag70 = Number(val) || 0;
     } else if (code === 1) {
@@ -560,7 +684,7 @@ export function parseDxfToBlueprint(text: string, opts: CadParseOptions): CadPar
   }
   flushEntity();
 
-  return finalizeGeometry('DXF', segments, labels, opts);
+  return finalizeGeometry('DXF', segments, labels, opts, openings, columns);
 }
 
 function getAttr(tag: string, name: string): string | null {

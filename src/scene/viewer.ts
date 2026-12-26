@@ -23,6 +23,7 @@ import { buildFromBlueprint } from './parametricBuilder';
 import { applyBuildStageVisibility } from './sceneVerifier';
 import { buildNeighborhood } from './neighborhood';
 import { createSiteGroundManager } from './siteGround';
+import { createSiteBuildingsManager } from './siteBuildings';
 import { applyInteriorLighting, createLightingRig } from './lighting';
 import { setGlobalVegetationQuality } from './vegetation';
 import { buildWorldEngine } from './worldEngine';
@@ -80,6 +81,11 @@ export interface ViewerCallbacks {
     attribution: string;
     error: string | null;
   }) => void;
+  onSiteBuildingsStatus?: (status: {
+    loading: boolean;
+    count: number;
+    error: string | null;
+  }) => void;
   onQualityChange?: (info: {
     preference: QualityPreference;
     effectiveTier: QualityTier;
@@ -123,6 +129,7 @@ export class ArchitecturalViewer {
   private building: ReturnType<typeof buildArchitecturalModel>;
   private neighborhood: ReturnType<typeof buildNeighborhood>;
   private siteGround: ReturnType<typeof createSiteGroundManager>;
+  private siteBuildings: ReturnType<typeof createSiteBuildingsManager>;
   private lighting: ReturnType<typeof createLightingRig>;
   private worldEngine: ReturnType<typeof buildWorldEngine>;
   private blossomGroup: THREE.Group;
@@ -169,6 +176,13 @@ export class ArchitecturalViewer {
     activeTowerFloor: 1,
   };
   private lastGroundKey = '';
+  private lastBuildingsKey = '';
+  private lastBuildingsVisible = false;
+  private lastBuildingsStatus: { loading: boolean; count: number; error: string | null } = {
+    loading: false,
+    count: 0,
+    error: null,
+  };
   private frameId = 0;
   private renderBusy = false;
   private renderDirty = false;
@@ -327,6 +341,10 @@ export class ArchitecturalViewer {
     this.freezeStaticMatrices(this.neighborhood.group, new Set());
     this.scene.add(this.neighborhood.group);
     this.siteGround = createSiteGroundManager(this.scene);
+    this.siteBuildings = createSiteBuildingsManager(this.scene);
+    this.siteBuildings.setCastShadows(
+      this.qualityProfile.shadowEnabled && this.effectiveTier !== 'performance'
+    );
     this.lighting = createLightingRig(this.scene, this.isSoftwareGl);
     this.lighting.setTowerScale(this.isTower);
     this.lighting.applyShadowQuality(
@@ -494,6 +512,9 @@ export class ArchitecturalViewer {
       streetPointLights: profile.streetPointLights,
       neighborTreeShadows: profile.neighborTreeShadows,
     });
+    this.siteBuildings.setCastShadows(
+      profile.shadowEnabled && profile.tier !== 'performance'
+    );
 
     // Update hero tree leaf shadow casting live without rebuilding meshes
     this.building.siteGroup.traverse((obj) => {
@@ -743,10 +764,48 @@ export class ArchitecturalViewer {
 
     const hideNeighborhoodForPlan =
       s.viewMode === 'level1' || s.viewMode === 'level2';
+    // Prefer explicit user SitePlacement (works for flagship & custom models), fallback to blueprint.siteContext
+    this.activeCoords = s.sitePlacement
+      ? { lat: s.sitePlacement.lat, lng: s.sitePlacement.lng }
+      : this.currentBlueprint?.siteContext
+        ? {
+            lat: this.currentBlueprint.siteContext.lat,
+            lng: this.currentBlueprint.siteContext.lng,
+          }
+        : null;
+    if (!this.activeCoords) {
+      this.lastGroundKey = '';
+      this.lastBuildingsKey = '';
+    }
+
     const useRealGround =
       Boolean(this.activeCoords) &&
       s.siteGroundMode !== 'studio' &&
       !hideNeighborhoodForPlan;
+
+    // Apply exact plot offset, rotation, and scale directly on building root without rebuilding geometry
+    const nextPx = s.sitePlacement && useRealGround ? s.sitePlacement.offsetXM : 0;
+    const nextPz = s.sitePlacement && useRealGround ? s.sitePlacement.offsetZM : 0;
+    const nextRy =
+      s.sitePlacement && useRealGround
+        ? -THREE.MathUtils.degToRad(s.sitePlacement.rotationDeg)
+        : 0;
+    const nextSc =
+      s.sitePlacement && useRealGround
+        ? THREE.MathUtils.clamp(s.sitePlacement.scale, 0.5, 2.0)
+        : 1;
+    const transformChanged =
+      Math.abs(this.building.root.position.x - nextPx) > 1e-4 ||
+      Math.abs(this.building.root.position.z - nextPz) > 1e-4 ||
+      Math.abs(this.building.root.rotation.y - nextRy) > 1e-4 ||
+      Math.abs(this.building.root.scale.x - nextSc) > 1e-4;
+    if (transformChanged) {
+      this.building.root.position.set(nextPx, 0, nextPz);
+      this.building.root.rotation.y = nextRy;
+      this.building.root.scale.setScalar(nextSc);
+      this.building.root.updateMatrixWorld(true);
+      this.renderer.shadowMap.needsUpdate = true;
+    }
 
     this.neighborhood.group.visible =
       s.showNeighborhood && !hideNeighborhoodForPlan && !useRealGround && !this.isTower;
@@ -761,6 +820,16 @@ export class ArchitecturalViewer {
     }
 
     this.syncSiteGround(useRealGround, s.siteGroundMode);
+    const halfW = ((this.currentBlueprint?.footprintWidth ?? 14.5) * nextSc) / 2;
+    const halfD = ((this.currentBlueprint?.footprintDepth ?? 9.6) * nextSc) / 2;
+    this.siteBuildings.setHeroExclusion(
+      nextPx,
+      nextPz,
+      s.sitePlacement ? s.sitePlacement.rotationDeg : 0,
+      halfW,
+      halfD
+    );
+    this.syncSiteBuildings(useRealGround && s.showContext3D);
 
     // Lighting & atmosphere — only update GPU lights / PMREM / shadows when actually changed
     const lightingKey = `${Math.round(s.sunAzimuth)}:${Math.round(s.sunElevation)}:${s.lightingPreset}`;
@@ -804,6 +873,22 @@ export class ArchitecturalViewer {
     // Rotation control
     this.controls.autoRotate = !this.isSoftwareGl && s.autoRotate && !s.walkMode;
     this.controls.autoRotateSpeed = s.rotateSpeed * 2.4;
+  }
+
+  public focusOnPlacedHouse(topDown = false) {
+    const p = this.state.sitePlacement;
+    const tx = p ? p.offsetXM : 0;
+    const tz = p ? p.offsetZM : 0;
+    const sc = p ? Math.max(0.5, Math.min(2.0, p.scale)) : 1;
+    if (topDown) {
+      _targetPos.set(tx, 58 * sc + 16, tz + 0.1);
+      _targetLook.set(tx, 0.5, tz);
+    } else {
+      _targetPos.set(tx + 24 * sc, 18 * sc + 6, tz + 28 * sc);
+      _targetLook.set(tx, 2.2 * sc, tz);
+    }
+    this.cameraTransitioning = true;
+    this.requestRender();
   }
 
   private applyExplodedOffsets(e: number) {
@@ -889,6 +974,56 @@ export class ArchitecturalViewer {
           attribution: res.attribution,
           error: res.error || 'Real-world imagery unavailable.',
         });
+      }
+      this.requestRender();
+    });
+  }
+
+  private syncSiteBuildings(show: boolean) {
+    if (!show || !this.activeCoords) {
+      this.siteBuildings.setVisible(false);
+      if (this.lastBuildingsVisible || this.lastBuildingsStatus.loading) {
+        this.lastBuildingsVisible = false;
+        this.lastBuildingsStatus = { loading: false, count: 0, error: null };
+        this.callbacks.onSiteBuildingsStatus?.(this.lastBuildingsStatus);
+      }
+      return;
+    }
+
+    const { lat, lng } = this.activeCoords;
+    const key = `${lat.toFixed(4)}:${lng.toFixed(4)}:150`;
+    if (key === this.lastBuildingsKey) {
+      this.siteBuildings.setVisible(true);
+      if (!this.lastBuildingsVisible) {
+        this.lastBuildingsVisible = true;
+        this.callbacks.onSiteBuildingsStatus?.(this.lastBuildingsStatus);
+      }
+      return;
+    }
+
+    this.lastBuildingsKey = key;
+    this.lastBuildingsVisible = true;
+    this.siteBuildings.setVisible(true);
+    this.lastBuildingsStatus = { loading: true, count: 0, error: null };
+    this.callbacks.onSiteBuildingsStatus?.(this.lastBuildingsStatus);
+
+    this.siteBuildings.load(lat, lng, 150).then((res) => {
+      if (!res || this.disposed) return;
+      if (!this.activeCoords || !this.state.showContext3D || this.state.siteGroundMode === 'studio') {
+        return;
+      }
+      if (res.loaded) {
+        this.lastBuildingsStatus = { loading: false, count: res.count, error: null };
+        this.callbacks.onSiteBuildingsStatus?.(this.lastBuildingsStatus);
+        this.renderer.shadowMap.needsUpdate = true;
+      } else {
+        this.lastBuildingsKey = '';
+        this.lastBuildingsStatus = {
+          loading: false,
+          count: 0,
+          error: res.error || '3D area unavailable',
+        };
+        this.callbacks.onSiteBuildingsStatus?.(this.lastBuildingsStatus);
       }
       this.requestRender();
     });
@@ -996,6 +1131,7 @@ export class ArchitecturalViewer {
       });
       this.activeCoords = null;
       this.lastGroundKey = '';
+      this.lastBuildingsKey = '';
       // Reset flagship base tints
       this.materials.oakFloor.color.setHex(0xffffff);
       this.materials.plaster.color.setHex(0xf3eee6);
@@ -1018,11 +1154,14 @@ export class ArchitecturalViewer {
       activeTowerFloor = built.activeTowerFloor ?? 1;
       canonicalSpec = built.canonicalSpec;
       verificationReport = built.verificationReport;
-      this.activeCoords = bp.siteContext
-        ? { lat: bp.siteContext.lat, lng: bp.siteContext.lng }
-        : null;
+      this.activeCoords = this.state.sitePlacement
+        ? { lat: this.state.sitePlacement.lat, lng: this.state.sitePlacement.lng }
+        : bp.siteContext
+          ? { lat: bp.siteContext.lat, lng: bp.siteContext.lng }
+          : null;
       if (!this.activeCoords) {
         this.lastGroundKey = '';
+        this.lastBuildingsKey = '';
       }
     }
 
@@ -1648,6 +1787,7 @@ export class ArchitecturalViewer {
     for (const bt of this.blossomTrees) bt.dispose();
     this.worldEngine.dispose();
     this.lighting.dispose();
+    this.siteBuildings.dispose();
     this.siteGround.dispose();
     this.neighborhood.dispose();
     this.building.dispose();

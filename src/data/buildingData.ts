@@ -4,6 +4,16 @@ export type ViewMode = 'exterior' | 'street' | 'cutaway' | 'level1' | 'level2' |
 
 export type SiteGroundMode = 'satellite' | 'streets' | 'studio';
 
+export interface SitePlacement {
+  lat: number;
+  lng: number;
+  offsetXM: number; // meters East (+) / West (-) relative to pinned (lat, lng)
+  offsetZM: number; // meters South (+) / North (-) relative to pinned (lat, lng)
+  rotationDeg: number; // clockwise degrees from North-facing front entry (0..360)
+  scale: number; // uniform footprint scale (0.5..2.0)
+  label?: string;
+}
+
 export type LightingPresetId = 'morning' | 'noon' | 'golden' | 'dusk' | 'night';
 
 export type ViewerInteriorTheme = 'ivory-walnut' | 'warm-oak' | 'dark-obsidian';
@@ -57,6 +67,8 @@ export interface ViewerState {
   showLabels: boolean;
   showNeighborhood: boolean;
   siteGroundMode: SiteGroundMode;
+  sitePlacement: SitePlacement | null;
+  showContext3D: boolean;
   interiorTheme: ViewerInteriorTheme;
   qualityPreference: QualityPreference;
   cinemaFx: boolean;
@@ -408,6 +420,8 @@ export const DEFAULT_VIEWER_STATE: ViewerState = {
   showLabels: false,
   showNeighborhood: true,
   siteGroundMode: 'studio',
+  sitePlacement: null,
+  showContext3D: true,
   interiorTheme: 'ivory-walnut',
   qualityPreference: 'auto',
   cinemaFx: false,

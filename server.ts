@@ -1062,6 +1062,251 @@ app.get('/api/site-tile', async (req, res) => {
   }
 });
 
+// Cached zero-quota geocoding search proxy (OpenStreetMap Nominatim, no API key required).
+// Respects polite rate limits via 1-hour in-memory cache and proper User-Agent.
+const geocodeCache = new Map<
+  string,
+  { expiresAt: number; results: Array<{ label: string; lat: number; lng: number }> }
+>();
+let lastGeocodeRequestMs = 0;
+
+app.get('/api/geocode-search', async (req, res) => {
+  const rawQuery = typeof req.query.q === 'string' ? req.query.q : '';
+  const query = rawQuery.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 140);
+  if (query.length < 2) {
+    res.json({ results: [] });
+    return;
+  }
+
+  const cacheKey = query.toLowerCase();
+  const cached = geocodeCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json({ results: cached.results });
+    return;
+  }
+
+  // Gentle spacing to honor Nominatim public usage guidelines
+  const sinceLast = Date.now() - lastGeocodeRequestMs;
+  if (sinceLast < 350) {
+    await new Promise((r) => setTimeout(r, 350 - sinceLast));
+  }
+  lastGeocodeRequestMs = Date.now();
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 6000);
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&addressdetails=0&q=${encodeURIComponent(query)}`;
+    const upstream = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'AtelierPlan/1.0 (architectural site placement)',
+        Accept: 'application/json',
+      },
+    });
+    clearTimeout(timeoutId);
+
+    if (!upstream.ok) {
+      res.status(502).json({ error: 'Address search is temporarily unavailable.' });
+      return;
+    }
+
+    const payload = (await upstream.json()) as unknown;
+    const rows = Array.isArray(payload) ? payload : [];
+    const results: Array<{ label: string; lat: number; lng: number }> = [];
+    for (const item of rows.slice(0, 6)) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const lat = Number(rec.lat);
+      const lng = Number(rec.lon);
+      const label = typeof rec.display_name === 'string' ? rec.display_name.slice(0, 120) : '';
+      if (Number.isFinite(lat) && Number.isFinite(lng) && label) {
+        results.push({
+          label,
+          lat: Math.round(lat * 100000) / 100000,
+          lng: Math.round(lng * 100000) / 100000,
+        });
+      }
+    }
+
+    // Bound memory usage
+    if (geocodeCache.size > 200) {
+      const oldestKey = geocodeCache.keys().next().value;
+      if (oldestKey) geocodeCache.delete(oldestKey);
+    }
+    geocodeCache.set(cacheKey, { expiresAt: Date.now() + 3_600_000, results });
+    res.json({ results });
+  } catch (err: unknown) {
+    clearTimeout(timeoutId);
+    const msg = err instanceof Error ? err.message : 'Geocoding failed';
+    console.error('[geocode-search error]', msg);
+    res.status(504).json({ error: 'Address search timed out. Try pasting coordinates.' });
+  }
+});
+
+// Cached zero-quota real-world 3D building footprint proxy (OpenStreetMap Overpass API).
+// Projects lat/lng vertices directly into local East (+X) / South (+Z) meters centered at pin.
+interface NormalizedSiteBuilding {
+  id: string;
+  points: Array<[number, number]>; // [xM, zM] relative to requested (lat, lng)
+  heightM: number;
+  levels?: number;
+  kind?: string;
+}
+
+const siteBuildingsCache = new Map<
+  string,
+  { expiresAt: number; buildings: NormalizedSiteBuilding[] }
+>();
+
+function parseOsmHeightM(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim().toLowerCase();
+  const m = s.match(/^(\d+(?:\.\d+)?)\s*(m|meter|meters|ft|feet|')?$/);
+  if (!m) return null;
+  const val = Number(m[1]);
+  if (!Number.isFinite(val) || val <= 0) return null;
+  if (m[2] === 'ft' || m[2] === 'feet' || m[2] === "'") {
+    return val * 0.3048;
+  }
+  return val;
+}
+
+function inferDefaultBuildingHeight(kind?: string): number {
+  const k = (kind || '').toLowerCase();
+  if (/^(garage|garages|shed|hut|kiosk|carport|roof|gazebo|cabin)$/.test(k)) return 3.4;
+  if (/^(house|residential|detached|semidetached_house|bungalow|villa|terrace|farm)$/.test(k)) return 6.6;
+  if (/^(apartments|dormitory|hotel)$/.test(k)) return 14.0;
+  if (/^(office|commercial|retail|hospital|university|school|civic|public)$/.test(k)) return 11.5;
+  if (/^(industrial|warehouse|manufacture)$/.test(k)) return 9.2;
+  return 8.0;
+}
+
+app.get('/api/site-buildings', async (req, res) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  const rawRadius = Number(req.query.radius ?? 150);
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -85 ||
+    lat > 85 ||
+    lng < -180 ||
+    lng > 180
+  ) {
+    res.status(400).json({ error: 'Invalid latitude or longitude.' });
+    return;
+  }
+  const radius = Math.max(40, Math.min(200, Math.round(Number.isFinite(rawRadius) ? rawRadius : 150)));
+  // Cache on ~12m grid so nudging/reloading the same plot hits memory instantly
+  const cacheKey = `${lat.toFixed(4)}:${lng.toFixed(4)}:${radius}`;
+  const cached = siteBuildingsCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json({ buildings: cached.buildings, radius });
+    return;
+  }
+
+  const overpassQuery = `[out:json][timeout:8];way["building"](around:${radius},${lat.toFixed(5)},${lng.toFixed(5)});out geom 280;`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 9500);
+
+  try {
+    const upstream = await fetch(
+      `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(overpassQuery)}`,
+      {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'AtelierPlan/1.0 (architectural 3D site context)',
+          Accept: 'application/json',
+        },
+      }
+    );
+    clearTimeout(timeoutId);
+
+    if (!upstream.ok) {
+      res.status(502).json({ error: 'Surrounding building service is temporarily busy.' });
+      return;
+    }
+
+    const payload = (await upstream.json()) as {
+      elements?: Array<{
+        id?: number | string;
+        type?: string;
+        geometry?: Array<{ lat?: number; lon?: number }>;
+        tags?: Record<string, string>;
+      }>;
+    };
+
+    const EARTH_R = 6378137;
+    const lat0Rad = (lat * Math.PI) / 180;
+    const cosLat0 = Math.cos(lat0Rad);
+    const mercY0 = Math.log(Math.tan(Math.PI / 4 + lat0Rad / 2));
+
+    const buildings: NormalizedSiteBuilding[] = [];
+    for (const el of payload.elements ?? []) {
+      if (el.type !== 'way' || !Array.isArray(el.geometry) || el.geometry.length < 3) continue;
+
+      const pts: Array<[number, number]> = [];
+      for (const node of el.geometry) {
+        const nLat = Number(node.lat);
+        const nLng = Number(node.lon);
+        if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) continue;
+        // Exact Web Mercator meter projection aligned with siteGround.ts tiles (+X East, +Z South)
+        const xM = ((nLng - lng) * Math.PI / 180) * EARTH_R * cosLat0;
+        const nLatRad = (Math.max(-85, Math.min(85, nLat)) * Math.PI) / 180;
+        const mercY = Math.log(Math.tan(Math.PI / 4 + nLatRad / 2));
+        const zM = -(mercY - mercY0) * EARTH_R * cosLat0;
+        pts.push([Math.round(xM * 100) / 100, Math.round(zM * 100) / 100]);
+      }
+
+      // Drop closing duplicate vertex if present
+      if (pts.length >= 4) {
+        const first = pts[0];
+        const last = pts[pts.length - 1];
+        if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.05) {
+          pts.pop();
+        }
+      }
+      if (pts.length < 3 || pts.length > 80) continue;
+
+      const tags = el.tags ?? {};
+      const parsedHeight = parseOsmHeightM(tags.height);
+      const rawLevels = Number(tags['building:levels']);
+      const levels = Number.isFinite(rawLevels) && rawLevels > 0 && rawLevels <= 120 ? rawLevels : undefined;
+      const kind = typeof tags.building === 'string' ? tags.building.slice(0, 32) : undefined;
+      const heightM = Math.max(
+        2.8,
+        Math.min(
+          160,
+          parsedHeight ?? (levels ? levels * 3.15 : inferDefaultBuildingHeight(kind))
+        )
+      );
+
+      buildings.push({
+        id: String(el.id ?? buildings.length),
+        points: pts,
+        heightM: Math.round(heightM * 10) / 10,
+        ...(levels ? { levels } : {}),
+        ...(kind ? { kind } : {}),
+      });
+    }
+
+    if (siteBuildingsCache.size > 120) {
+      const oldestKey = siteBuildingsCache.keys().next().value;
+      if (oldestKey) siteBuildingsCache.delete(oldestKey);
+    }
+    siteBuildingsCache.set(cacheKey, {
+      expiresAt: Date.now() + 3_600_000,
+      buildings,
+    });
+    res.json({ buildings, radius });
+  } catch (err: unknown) {
+    clearTimeout(timeoutId);
+    const msg = err instanceof Error ? err.message : 'Overpass fetch failed';
+    console.error('[site-buildings error]', msg);
+    res.status(504).json({ error: 'Surrounding buildings request timed out.' });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Higgsfield AI Video Render Bridge (server-side key only via HIGGSFIELD_API_KEY)
 // ---------------------------------------------------------------------------

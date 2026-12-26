@@ -23,6 +23,7 @@ import {
   type LightingPresetId,
   type RoomDefinition,
   type SiteGroundMode,
+  type SitePlacement,
   type ViewerState,
 } from './data/buildingData';
 import {
@@ -63,6 +64,32 @@ import {
 } from './components/StudioPipelineModal';
 
 const SAVED_STORAGE_KEY = 'atelier-plan-saved-v1';
+const PLACEMENT_STORAGE_KEY = 'atelier-plan-placement-v1';
+
+function loadSavedPlacement(): SitePlacement | null {
+  try {
+    const raw = window.localStorage.getItem(PLACEMENT_STORAGE_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (!p || typeof p !== 'object') return null;
+    const lat = Number(p.lat);
+    const lng = Number(p.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -85 || lat > 85 || lng < -180 || lng > 180) {
+      return null;
+    }
+    return {
+      lat,
+      lng,
+      offsetXM: Number.isFinite(Number(p.offsetXM)) ? Number(p.offsetXM) : 0,
+      offsetZM: Number.isFinite(Number(p.offsetZM)) ? Number(p.offsetZM) : 0,
+      rotationDeg: Number.isFinite(Number(p.rotationDeg)) ? Number(p.rotationDeg) : 0,
+      scale: Number.isFinite(Number(p.scale)) ? Math.max(0.5, Math.min(2.0, Number(p.scale))) : 1,
+      label: typeof p.label === 'string' ? p.label.slice(0, 120) : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
 
 const FLAGSHIP_META = {
   name: 'Courtyard Pavilion',
@@ -100,10 +127,16 @@ export default function App() {
   const pendingLaunchRef = useRef<StudioLaunchIntent | null>(null);
 
   const [showHome, setShowHome] = useState(true);
-  const [state, setState] = useState<ViewerState>(() => ({
-    ...DEFAULT_VIEWER_STATE,
-    qualityPreference: loadQualityPreference(),
-  }));
+  const [state, setState] = useState<ViewerState>(() => {
+    const savedPlacement = loadSavedPlacement();
+    return {
+      ...DEFAULT_VIEWER_STATE,
+      qualityPreference: loadQualityPreference(),
+      sitePlacement: savedPlacement,
+      siteGroundMode: savedPlacement ? 'satellite' : 'studio',
+    };
+  });
+  const [placementToast, setPlacementToast] = useState<string | null>(null);
   const [effectiveQualityTier, setEffectiveQualityTier] = useState<QualityTier>('balanced');
   const [studioLoadingStage, setStudioLoadingStage] = useState<string | null>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
@@ -127,6 +160,11 @@ export default function App() {
     attribution: string;
     error: string | null;
   }>({ loading: false, attribution: '', error: null });
+  const [siteBuildingsStatus, setSiteBuildingsStatus] = useState<{
+    loading: boolean;
+    count: number;
+    error: string | null;
+  }>({ loading: false, count: 0, error: null });
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
   const [generatorTab, setGeneratorTab] = useState<GeneratorModalTab>('generate');
   const [currentBlueprint, setCurrentBlueprint] =
@@ -239,6 +277,7 @@ export default function App() {
           onContextLost: () => setContextLost(true),
           onContextRestored: () => setContextLost(false),
           onSiteGroundStatus: (status) => setSiteGroundStatus(status),
+          onSiteBuildingsStatus: (status) => setSiteBuildingsStatus(status),
           onQualityChange: (info) => {
             setEffectiveQualityTier(info.effectiveTier);
             if (typeof info.cinemaFx === 'boolean') {
@@ -843,6 +882,50 @@ export default function App() {
     viewerRef.current?.setQualityPreference(pref);
   }, []);
 
+  const handlePlaceHouse = useCallback(
+    (placement: SitePlacement, groundMode: 'satellite' | 'streets') => {
+      try {
+        window.localStorage.setItem(PLACEMENT_STORAGE_KEY, JSON.stringify(placement));
+      } catch {
+        // Ignore storage quota errors
+      }
+      setState((prev) => ({
+        ...prev,
+        sitePlacement: placement,
+        siteGroundMode: groundMode,
+        viewMode: 'exterior',
+        walkMode: false,
+        tourPlaying: false,
+      }));
+      setPlacementToast(
+        placement.label
+          ? `Placed on ${placement.label.split(',')[0]}`
+          : `Placed at ${placement.lat.toFixed(4)}°, ${placement.lng.toFixed(4)}°`
+      );
+      window.setTimeout(() => {
+        viewerRef.current?.focusOnPlacedHouse(false);
+      }, 40);
+      window.setTimeout(() => {
+        setPlacementToast(null);
+      }, 3600);
+    },
+    []
+  );
+
+  const handleClearPlacement = useCallback(() => {
+    try {
+      window.localStorage.removeItem(PLACEMENT_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    setState((prev) => ({
+      ...prev,
+      sitePlacement: null,
+      siteGroundMode: currentBlueprint?.siteContext ? prev.siteGroundMode : 'studio',
+    }));
+    setPlacementToast(null);
+  }, [currentBlueprint]);
+
   const handleEnterStudio = useCallback((intent: StudioLaunchIntent) => {
     pendingLaunchRef.current = intent;
     setStudioLoadingStage('Preparing 3D studio...');
@@ -950,11 +1033,12 @@ export default function App() {
           {towerMeta.isTower
             ? `${towerMeta.towerFloors} Floors`
             : `${homeMeta.stories} ${homeMeta.stories === 1 ? 'Level' : 'Levels'}`}
-          {currentBlueprint?.siteContext && (
+          {(state.sitePlacement || currentBlueprint?.siteContext) && (
             <>
               <span aria-hidden="true" className="mx-1.5 text-[#d9a460]">·</span>
               <span className="font-mono-num">
-                {currentBlueprint.siteContext.lat.toFixed(4)}°, {currentBlueprint.siteContext.lng.toFixed(4)}°
+                {(state.sitePlacement?.lat ?? currentBlueprint!.siteContext!.lat).toFixed(4)}°,{' '}
+                {(state.sitePlacement?.lng ?? currentBlueprint!.siteContext!.lng).toFixed(4)}°
               </span>
             </>
           )}
@@ -998,16 +1082,18 @@ export default function App() {
             </button>
           </div>
         )}
-        {currentBlueprint?.siteContext && !showSiteBrief && (
-          <div className="pointer-events-auto mt-1 flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowSiteBrief(true)}
-              className="flex w-fit items-center gap-1 rounded-md border border-white/15 bg-[#111419]/88 px-2 py-0.5 text-[11px] font-medium text-[#f7d9ab] hover:border-[#d9a460]"
-            >
-              <MapPin className="h-3 w-3 text-[#d9a460]" />
-              <span>Site Brief</span>
-            </button>
+        {(state.sitePlacement || currentBlueprint?.siteContext) && !showSiteBrief && (
+          <div className="pointer-events-auto mt-1 flex flex-wrap items-center gap-1.5">
+            {currentBlueprint?.siteContext && (
+              <button
+                type="button"
+                onClick={() => setShowSiteBrief(true)}
+                className="flex w-fit items-center gap-1 rounded-md border border-white/15 bg-[#111419]/88 px-2 py-0.5 text-[11px] font-medium text-[#f7d9ab] hover:border-[#d9a460]"
+              >
+                <MapPin className="h-3 w-3 text-[#d9a460]" />
+                <span>Site Brief</span>
+              </button>
+            )}
             <div className="flex rounded-md border border-white/15 bg-[#111419]/88 p-0.5 text-[10px]">
               {(['satellite', 'streets', 'studio'] as const).map((gm) => (
                 <button
@@ -1024,6 +1110,45 @@ export default function App() {
                 </button>
               ))}
             </div>
+            {state.siteGroundMode !== 'studio' && (
+              <button
+                type="button"
+                onClick={() => patchState({ showContext3D: !state.showContext3D })}
+                title="Toggle real-world neighboring 3D buildings within 150 m"
+                className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                  state.showContext3D
+                    ? 'border-[#d9a460] bg-[#d9a460] text-[#14171c]'
+                    : 'border-white/15 bg-[#111419]/88 text-[#c6c2ba] hover:border-[#d9a460] hover:text-white'
+                }`}
+              >
+                3D Area
+              </button>
+            )}
+            {state.sitePlacement && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => viewerRef.current?.focusOnPlacedHouse(true)}
+                  className="rounded-md border border-white/15 bg-[#111419]/88 px-2 py-0.5 text-[10px] font-medium text-[#e6e1d7] hover:border-[#d9a460] hover:text-white"
+                >
+                  Top Plot
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSiteMap(true)}
+                  className="rounded-md border border-[#d9a460]/45 bg-[#111419]/88 px-2 py-0.5 text-[10px] font-medium text-[#f7d9ab] hover:border-[#d9a460]"
+                >
+                  Adjust Plot
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearPlacement}
+                  className="rounded-md border border-white/12 bg-[#111419]/88 px-2 py-0.5 text-[10px] font-medium text-[#a8a49c] hover:text-white"
+                >
+                  Clear
+                </button>
+              </>
+            )}
           </div>
         )}
       </header>
@@ -1539,12 +1664,38 @@ export default function App() {
         </div>
       )}
 
-      {/* Unboxed open imagery attribution when real satellite/street ground is active */}
-      {currentBlueprint?.siteContext &&
+      {/* Unboxed confirmation toast when house is placed on a real plot */}
+      {placementToast && (
+        <div
+          role="status"
+          className="pointer-events-none fixed top-16 left-1/2 z-30 -translate-x-1/2 rounded-lg border border-[#d9a460]/50 px-3.5 py-1.5 text-xs font-medium text-[#f7d9ab] shadow-lg"
+          style={{ backgroundColor: 'rgba(17, 20, 25, 0.92)' }}
+        >
+          {placementToast}
+        </div>
+      )}
+
+      {/* Unboxed open imagery attribution & subtle 3D area readout when real satellite/street ground is active */}
+      {(state.sitePlacement || currentBlueprint?.siteContext) &&
         state.siteGroundMode !== 'studio' &&
-        siteGroundStatus.attribution && (
-          <div className="pointer-events-none fixed right-4 bottom-2.5 z-10 text-[10px] text-[#e6e2da]/75 drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
-            {siteGroundStatus.attribution}
+        (siteGroundStatus.attribution ||
+          (state.showContext3D &&
+            (siteBuildingsStatus.loading ||
+              siteBuildingsStatus.count > 0 ||
+              siteBuildingsStatus.error))) && (
+          <div className="pointer-events-none fixed right-4 bottom-2.5 z-10 flex items-center gap-2 text-[10px] text-[#e6e2da]/75 drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
+            {state.showContext3D && siteBuildingsStatus.loading && (
+              <span className="text-[#f7d9ab]">Loading 3D area...</span>
+            )}
+            {state.showContext3D && !siteBuildingsStatus.loading && siteBuildingsStatus.count > 0 && (
+              <span className="font-mono-num text-[#f7d9ab]/90">
+                {siteBuildingsStatus.count} 3D buildings
+              </span>
+            )}
+            {state.showContext3D && !siteBuildingsStatus.loading && siteBuildingsStatus.error && (
+              <span className="text-amber-300/90">{siteBuildingsStatus.error}</span>
+            )}
+            {siteGroundStatus.attribution && <span>{siteGroundStatus.attribution}</span>}
           </div>
         )}
 
@@ -1578,9 +1729,10 @@ export default function App() {
         />
       )}
 
-      {/* Real-World Google Maps Coordinate Site Designer Modal */}
+      {/* Real-World Interactive Plot Locator & Site Map Modal */}
       {showSiteMap && (
         <SiteMapModal
+          initialPlacement={state.sitePlacement}
           initialCoords={
             currentBlueprint?.siteContext
               ? {
@@ -1589,7 +1741,12 @@ export default function App() {
                 }
               : null
           }
+          buildingName={homeMeta.name}
+          footprintWidthM={currentBlueprint?.footprintWidth ?? 14.5}
+          footprintDepthM={currentBlueprint?.footprintDepth ?? 9.6}
           onClose={() => setShowSiteMap(false)}
+          onPlaceHouse={handlePlaceHouse}
+          onClearPlacement={handleClearPlacement}
           onGenerated={(bp) => applyBlueprint(bp, true)}
         />
       )}

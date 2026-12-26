@@ -1,3 +1,5 @@
+import type { QualityPreference } from '../scene/quality';
+
 export type ViewMode = 'exterior' | 'street' | 'cutaway' | 'level1' | 'level2' | 'top';
 
 export type SiteGroundMode = 'satellite' | 'streets' | 'studio';
@@ -56,6 +58,7 @@ export interface ViewerState {
   showNeighborhood: boolean;
   siteGroundMode: SiteGroundMode;
   interiorTheme: ViewerInteriorTheme;
+  qualityPreference: QualityPreference;
   selectedTowerFloor: number | null; // 1..towerFloors for high-rise tour jump
   activeRoomId: string | null;
   tourPlaying: boolean;
@@ -405,6 +408,7 @@ export const DEFAULT_VIEWER_STATE: ViewerState = {
   showNeighborhood: true,
   siteGroundMode: 'studio',
   interiorTheme: 'ivory-walnut',
+  qualityPreference: 'auto',
   selectedTowerFloor: null,
   activeRoomId: null,
   tourPlaying: false,

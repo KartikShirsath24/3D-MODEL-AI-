@@ -230,6 +230,30 @@ export interface ProceduralTextureSet {
   disposeAll: () => void;
 }
 
+const cachedTextureSets = new Map<number, ProceduralTextureSet>();
+
+/**
+ * Reuses pre-generated procedural CanvasTextures across Studio mounts so returning
+ * from the Home Page does not regenerate millions of FBM noise pixels on the CPU.
+ */
+export function getCachedProceduralTextures(maxAnisotropy: number): ProceduralTextureSet {
+  const key = Math.max(1, Math.min(8, Math.round(maxAnisotropy)));
+  const existing = cachedTextureSets.get(key);
+  if (existing) {
+    existing.waterNormal.offset.set(0, 0);
+    return existing;
+  }
+  const createdSet = createProceduralTextures(key);
+  const cachedWrapper: ProceduralTextureSet = {
+    ...createdSet,
+    disposeAll: () => {
+      // Kept cached for the lifetime of the browser session so Studio re-entry is instant.
+    },
+  };
+  cachedTextureSets.set(key, cachedWrapper);
+  return cachedWrapper;
+}
+
 export function createProceduralTextures(maxAnisotropy: number): ProceduralTextureSet {
   const created: THREE.CanvasTexture[] = [];
   const track = (t: THREE.CanvasTexture) => {

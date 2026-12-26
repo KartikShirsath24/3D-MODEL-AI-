@@ -9,6 +9,7 @@ export interface NeighborhoodAssembly {
   emissiveWindows: THREE.MeshStandardMaterial[];
   emissiveStreetLamp: THREE.MeshStandardMaterial;
   setNightGlow: (enabled: boolean, dimmer: number) => void;
+  setQualityOptions: (opts: { streetPointLights: boolean; neighborTreeShadows: boolean }) => void;
   dispose: () => void;
 }
 
@@ -33,31 +34,35 @@ function addBox(
 }
 
 function makeAsphaltTexture(): THREE.CanvasTexture {
+  const S = 512;
   const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
+  c.width = S;
+  c.height = S;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#383b40';
-  ctx.fillRect(0, 0, 512, 512);
+  const img = ctx.createImageData(S, S);
+  const d = img.data;
   let s = 44123;
   const rand = () => {
     s = (s * 1664525 + 1013904223) >>> 0;
     return s / 4294967296;
   };
-  for (let i = 0; i < 18000; i++) {
-    const x = rand() * 512;
-    const y = rand() * 512;
-    const v = 42 + Math.floor(rand() * 32);
-    ctx.fillStyle = `rgb(${v},${v + 1},${v + 3})`;
-    ctx.fillRect(x, y, 2, 2);
+  for (let i = 0; i < S * S; i++) {
+    const speckle = rand() > 0.72 ? Math.floor(rand() * 24) - 10 : Math.floor(rand() * 6) - 3;
+    const v = 56 + speckle;
+    const idx = i * 4;
+    d[idx] = v;
+    d[idx + 1] = v + 2;
+    d[idx + 2] = v + 5;
+    d[idx + 3] = 255;
   }
+  ctx.putImageData(img, 0, 0);
   // Subtle wheel wear tracks
   ctx.fillStyle = 'rgba(26,28,32,0.22)';
-  ctx.fillRect(0, 120, 512, 55);
-  ctx.fillRect(0, 336, 512, 55);
+  ctx.fillRect(0, 120, S, 55);
+  ctx.fillRect(0, 336, S, 55);
   // Subtle dashed center lane line
   ctx.fillStyle = 'rgba(225,214,185,0.72)';
-  for (let x = 20; x < 512; x += 128) {
+  for (let x = 20; x < S; x += 128) {
     ctx.fillRect(x, 252, 62, 7);
   }
   const tex = new THREE.CanvasTexture(c);
@@ -65,7 +70,7 @@ function makeAsphaltTexture(): THREE.CanvasTexture {
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(14, 1);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = 4;
   return tex;
 }
 
@@ -98,8 +103,14 @@ function makeDrivewayPaverTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createCypressTree(m: ArchitecturalMaterials, height = 6.2): THREE.Group {
-  return createRealisticTree(m, { height, species: 'cypress', seed: Math.round(height * 13), leafDensity: 0.78 });
+function createCypressTree(m: ArchitecturalMaterials, height = 6.2, castLeafShadows = false): THREE.Group {
+  return createRealisticTree(m, {
+    height,
+    species: 'cypress',
+    seed: Math.round(height * 13),
+    leafDensity: 0.72,
+    castLeafShadows,
+  });
 }
 
 function createShrubCluster(m: ArchitecturalMaterials, count = 3, scale = 1): THREE.Group {
@@ -107,7 +118,12 @@ function createShrubCluster(m: ArchitecturalMaterials, count = 3, scale = 1): TH
   for (let i = 0; i < count; i++) {
     const a = (i * Math.PI * 2) / count;
     const rad = (0.46 + (i % 2) * 0.14) * scale;
-    const shrub = createRealisticShrub(m, { radius: rad, seed: i + 1, hasFlowers: i % 2 === 0 });
+    const shrub = createRealisticShrub(m, {
+      radius: rad,
+      seed: i + 1,
+      hasFlowers: i % 2 === 0,
+      castLeafShadows: false,
+    });
     shrub.position.set(Math.cos(a) * 0.45 * scale, 0, Math.sin(a) * 0.4 * scale);
     g.add(shrub);
   }
@@ -304,10 +320,17 @@ function createNeighborVilla(
   return g;
 }
 
-export function buildNeighborhood(m: ArchitecturalMaterials): NeighborhoodAssembly {
+export function buildNeighborhood(
+  m: ArchitecturalMaterials,
+  opts: { neighborTreeShadows?: boolean; streetPointLights?: boolean } = {}
+): NeighborhoodAssembly {
   const group = new THREE.Group();
   const streetLights: THREE.PointLight[] = [];
   const emissiveWindows: THREE.MeshStandardMaterial[] = [];
+  const neighborLeafMeshes: THREE.Object3D[] = [];
+  let allowStreetLights = opts.streetPointLights ?? true;
+  let lastNightEnabled = false;
+  let lastNightDimmer = 0;
 
   const asphaltTex = makeAsphaltTexture();
   const drivewayTex = makeDrivewayPaverTexture();
@@ -497,7 +520,10 @@ export function buildNeighborhood(m: ArchitecturalMaterials): NeighborhoodAssemb
     [40.5, -8.5, 7.2],
   ];
   for (const [cx, cz, ch] of cypressPositions) {
-    const c = createCypressTree(m, ch);
+    const c = createCypressTree(m, ch, opts.neighborTreeShadows ?? false);
+    c.traverse((obj) => {
+      if (obj.userData.isLeafCards) neighborLeafMeshes.push(obj);
+    });
     c.position.set(cx, 0, cz);
     group.add(c);
   }
@@ -523,6 +549,12 @@ export function buildNeighborhood(m: ArchitecturalMaterials): NeighborhoodAssemb
   ];
   for (const [tx, tz, th, seed] of groveSpecs) {
     const tree = createArchitecturalTree(m, th, seed);
+    tree.traverse((obj) => {
+      if (obj.userData.isLeafCards) {
+        obj.castShadow = opts.neighborTreeShadows ?? false;
+        neighborLeafMeshes.push(obj);
+      }
+    });
     tree.position.set(tx, 0, tz);
     group.add(tree);
   }
@@ -582,14 +614,24 @@ export function buildNeighborhood(m: ArchitecturalMaterials): NeighborhoodAssemb
   }
 
   const setNightGlow = (enabled: boolean, dimmer: number) => {
+    lastNightEnabled = enabled;
+    lastNightDimmer = dimmer;
     const mult = enabled ? THREE.MathUtils.clamp(dimmer, 0, 1.2) : 0;
     streetLights.forEach((pl) => {
-      pl.intensity = 10 * mult;
-      pl.visible = mult > 0.02;
+      pl.intensity = allowStreetLights ? 10 * mult : 0;
+      pl.visible = allowStreetLights && mult > 0.02;
     });
     emissiveStreetLamp.emissiveIntensity = enabled ? 0.35 + 2.2 * mult : 0.05;
     emissiveWindows.forEach((wm) => {
       wm.emissiveIntensity = enabled ? 0.15 + 1.35 * mult : 0.06;
+    });
+  };
+
+  const setQualityOptions = (q: { streetPointLights: boolean; neighborTreeShadows: boolean }) => {
+    allowStreetLights = q.streetPointLights;
+    setNightGlow(lastNightEnabled, lastNightDimmer);
+    neighborLeafMeshes.forEach((mesh) => {
+      mesh.castShadow = q.neighborTreeShadows;
     });
   };
 
@@ -616,6 +658,7 @@ export function buildNeighborhood(m: ArchitecturalMaterials): NeighborhoodAssemb
     emissiveWindows,
     emissiveStreetLamp,
     setNightGlow,
+    setQualityOptions,
     dispose,
   };
 }

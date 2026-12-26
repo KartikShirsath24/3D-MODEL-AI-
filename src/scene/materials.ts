@@ -54,6 +54,7 @@ export interface ArchitecturalMaterials {
   art2: THREE.MeshStandardMaterial;
   art3: THREE.MeshStandardMaterial;
   contactShadow: THREE.MeshBasicMaterial;
+  applyQualityFinish: (usePhysicalFinish: boolean) => void;
   disposeAll: () => void;
 }
 
@@ -704,6 +705,24 @@ export function createArchitecturalMaterials(
     })
   );
 
+  const baseClearcoat = new Map<THREE.MeshPhysicalMaterial, number>();
+  const baseSheen = new Map<THREE.MeshPhysicalMaterial, number>();
+  for (const mat of list) {
+    if (mat instanceof THREE.MeshPhysicalMaterial) {
+      baseClearcoat.set(mat, mat.clearcoat);
+      baseSheen.set(mat, mat.sheen);
+    }
+  }
+
+  const applyQualityFinish = (usePhysicalFinish: boolean) => {
+    for (const [mat, cc] of baseClearcoat.entries()) {
+      mat.clearcoat = usePhysicalFinish ? cc : 0;
+    }
+    for (const [mat, sh] of baseSheen.entries()) {
+      mat.sheen = usePhysicalFinish ? sh : 0;
+    }
+  };
+
   return {
     plaster,
     plasterDark,
@@ -757,6 +776,7 @@ export function createArchitecturalMaterials(
     art2,
     art3,
     contactShadow,
+    applyQualityFinish,
     disposeAll: () => {
       list.forEach((m) => m.dispose());
     },

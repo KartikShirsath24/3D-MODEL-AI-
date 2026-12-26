@@ -56,15 +56,35 @@ function addBranchSegment(
   return mesh;
 }
 
+const alphaDepthMatCache = new Map<string, THREE.MeshDepthMaterial>();
+
 function makeAlphaDepthMaterial(map: THREE.Texture | null, alphaTest: number): THREE.MeshDepthMaterial {
-  return new THREE.MeshDepthMaterial({
+  const key = `${map?.uuid ?? 'none'}:${alphaTest.toFixed(2)}`;
+  const existing = alphaDepthMatCache.get(key);
+  if (existing) return existing;
+  const mat = new THREE.MeshDepthMaterial({
     depthPacking: THREE.RGBADepthPacking,
     map: map || undefined,
     alphaTest,
   });
+  alphaDepthMatCache.set(key, mat);
+  return mat;
 }
 
-// Track created custom depth materials cleanly on the object via userData so callers don't leak
+let globalLeafDensityScale = 1.0;
+let globalCastTreeShadows = true;
+
+export function setGlobalVegetationQuality(opts: {
+  leafDensityScale?: number;
+  castTreeShadows?: boolean;
+}): void {
+  if (typeof opts.leafDensityScale === 'number') {
+    globalLeafDensityScale = THREE.MathUtils.clamp(opts.leafDensityScale, 0.35, 1.0);
+  }
+  if (typeof opts.castTreeShadows === 'boolean') {
+    globalCastTreeShadows = opts.castTreeShadows;
+  }
+}
 const SPECIES_TINTS: Record<Exclude<TreeSpecies, 'palm'>, { base: number[]; tip: number[] }> = {
   oak: { base: [0.66, 0.72, 0.56], tip: [0.98, 1.05, 0.78] },
   maple: { base: [0.76, 0.62, 0.44], tip: [1.14, 0.88, 0.56] },
@@ -80,7 +100,13 @@ const SPECIES_TINTS: Record<Exclude<TreeSpecies, 'palm'>, { base: number[]; tip:
  */
 export function createRealisticTree(
   m: ArchitecturalMaterials,
-  opts: { height?: number; species?: TreeSpecies; seed?: number; leafDensity?: number } = {}
+  opts: {
+    height?: number;
+    species?: TreeSpecies;
+    seed?: number;
+    leafDensity?: number;
+    castLeafShadows?: boolean;
+  } = {}
 ): THREE.Group {
   const height = opts.height ?? 5.6;
   const seed = opts.seed ?? 1;
@@ -88,7 +114,10 @@ export function createRealisticTree(
   const rand = makeRand(seed * 17 + 3);
   const g = new THREE.Group();
   g.name = `tree-${rawSpecies}-${seed}`;
+  g.userData.isVegetation = true;
   const s = height / 5.6;
+  const castLeafShadows = opts.castLeafShadows ?? globalCastTreeShadows;
+  const densityScale = (opts.leafDensity ?? 1.0) * globalLeafDensityScale;
 
   if (rawSpecies === 'cypress') {
     // Slender vertical woody stem + densely layered upward-swept instanced conifer leaf sprays
@@ -97,11 +126,12 @@ export function createRealisticTree(
     addBranchSegment(g, m.trunk, new THREE.Vector3(0, 0, 0), stemMid, 0.13 * s, 0.08 * s, 8);
     addBranchSegment(g, m.trunk, stemMid, stemTop, 0.08 * s, 0.018 * s, 6);
 
-    const cardCount = Math.round((opts.leafDensity ?? 1.0) * 145);
+    const cardCount = Math.max(42, Math.round(densityScale * 145));
     const cardGeo = buildCurvedLeafCardGeo(0.58 * s, 0.92 * s, 0.12 * s);
     const inst = new THREE.InstancedMesh(cardGeo, m.leafCypressMat, cardCount);
-    inst.castShadow = true;
+    inst.castShadow = castLeafShadows;
     inst.receiveShadow = true;
+    inst.userData.isLeafCards = true;
     inst.customDepthMaterial = makeAlphaDepthMaterial(m.leafCypressMat.map, 0.42);
 
     const dummy = new THREE.Object3D();
@@ -161,8 +191,9 @@ export function createRealisticTree(
     const cardGeo = buildCurvedLeafCardGeo(0.75 * s, 2.35 * s, 0.52 * s);
     cardGeo.translate(0, 1.15 * s, 0);
     const inst = new THREE.InstancedMesh(cardGeo, m.leafOliveMat, frondCount);
-    inst.castShadow = true;
+    inst.castShadow = castLeafShadows;
     inst.receiveShadow = true;
+    inst.userData.isLeafCards = true;
     inst.customDepthMaterial = makeAlphaDepthMaterial(m.leafOliveMat.map, 0.42);
     const dummy = new THREE.Object3D();
     for (let i = 0; i < frondCount; i++) {
@@ -258,12 +289,12 @@ export function createRealisticTree(
   anchors.push({ pos: leaderEnd, radius: 1.18 * s, heightFrac: 0.96 });
 
   // Build InstancedMesh of curved alpha-cutout leaf-spray cards clustered organically around branch tips
-  const density = opts.leafDensity ?? 1.0;
-  const totalCards = Math.round((speciesKey === 'olive' ? 140 : 165) * density);
+  const totalCards = Math.max(48, Math.round((speciesKey === 'olive' ? 140 : 165) * densityScale));
   const cardGeo = buildCurvedLeafCardGeo(1.08 * s, 1.08 * s, 0.2 * s);
   const inst = new THREE.InstancedMesh(cardGeo, leafMat, totalCards);
-  inst.castShadow = true;
+  inst.castShadow = castLeafShadows;
   inst.receiveShadow = true;
+  inst.userData.isLeafCards = true;
   inst.customDepthMaterial = makeAlphaDepthMaterial(leafMat.map, 0.42);
 
   const dummy = new THREE.Object3D();
@@ -312,19 +343,21 @@ export function createRealisticTree(
  */
 export function createRealisticShrub(
   m: ArchitecturalMaterials,
-  opts: { radius?: number; seed?: number; hasFlowers?: boolean } = {}
+  opts: { radius?: number; seed?: number; hasFlowers?: boolean; castLeafShadows?: boolean } = {}
 ): THREE.Group {
   const rad = opts.radius ?? 0.45;
   const seed = opts.seed ?? 1;
   const rand = makeRand(seed * 31 + 7);
   const g = new THREE.Group();
+  g.userData.isVegetation = true;
 
-  const cards = 12;
+  const cards = Math.max(6, Math.round(12 * globalLeafDensityScale));
   const geo = buildCurvedLeafCardGeo(rad * 1.35, rad * 1.25, rad * 0.24);
   const mat = seed % 3 === 0 ? m.leafOliveMat : m.leafBroadMat;
   const inst = new THREE.InstancedMesh(geo, mat, cards);
-  inst.castShadow = true;
+  inst.castShadow = opts.castLeafShadows ?? false;
   inst.receiveShadow = true;
+  inst.userData.isLeafCards = true;
   inst.customDepthMaterial = makeAlphaDepthMaterial(mat.map, 0.42);
 
   const dummy = new THREE.Object3D();
@@ -393,7 +426,7 @@ export function createRealisticPlanterPlant(
   const cardGeo = buildCurvedLeafCardGeo(0.42 * scale, 0.48 * scale, 0.12 * scale);
   const cardsPerStem = 5;
   const inst = new THREE.InstancedMesh(cardGeo, m.leafBroadMat, stems.length * cardsPerStem);
-  inst.castShadow = true;
+  inst.castShadow = false;
   inst.receiveShadow = true;
   inst.customDepthMaterial = makeAlphaDepthMaterial(m.leafBroadMat.map, 0.42);
 

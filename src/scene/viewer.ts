@@ -16,7 +16,7 @@ import type {
   InteriorThemeId,
   SceneVerificationReport,
 } from '../data/blueprintTypes';
-import { createProceduralTextures } from './textures';
+import { getCachedProceduralTextures } from './textures';
 import { createArchitecturalMaterials } from './materials';
 import { buildArchitecturalModel } from './building';
 import { buildFromBlueprint } from './parametricBuilder';
@@ -24,6 +24,17 @@ import { applyBuildStageVisibility } from './sceneVerifier';
 import { buildNeighborhood } from './neighborhood';
 import { createSiteGroundManager } from './siteGround';
 import { applyInteriorLighting, createLightingRig } from './lighting';
+import { setGlobalVegetationQuality } from './vegetation';
+import {
+  getGpuRendererString,
+  getQualityProfile,
+  loadQualityPreference,
+  resolveQualityTier,
+  stepDownTier,
+  type QualityPreference,
+  type QualityProfile,
+  type QualityTier,
+} from './quality';
 import {
   exportBlenderPythonScript,
   exportProceduralBlenderTowerScript,
@@ -61,6 +72,11 @@ export interface ViewerCallbacks {
     attribution: string;
     error: string | null;
   }) => void;
+  onQualityChange?: (info: {
+    preference: QualityPreference;
+    effectiveTier: QualityTier;
+  }) => void;
+  onLoadProgress?: (stage: string) => void;
 }
 
 // Reusable math objects (zero GC in render loop)
@@ -93,7 +109,7 @@ export class ArchitecturalViewer {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
-  private textures: ReturnType<typeof createProceduralTextures>;
+  private textures: ReturnType<typeof getCachedProceduralTextures>;
   private materials: ReturnType<typeof createArchitecturalMaterials>;
   private building: ReturnType<typeof buildArchitecturalModel>;
   private neighborhood: ReturnType<typeof buildNeighborhood>;
@@ -114,6 +130,27 @@ export class ArchitecturalViewer {
   private activeInteriorTheme: InteriorThemeId = 'ivory-walnut';
   private activeBuildStage: number | null = null;
   private activeCoords: { lat: number; lng: number } | null = null;
+  private loadedMeta: {
+    rooms: RoomDefinition[];
+    totalAreaSqm: number;
+    level1Area: number;
+    level2Area: number;
+    stories: 1 | 2;
+    isTower: boolean;
+    towerFloors: number;
+    activeTowerFloor: number;
+    canonicalSpec?: CanonicalBuildingSpec;
+    verificationReport?: SceneVerificationReport;
+  } = {
+    rooms: ROOMS,
+    totalAreaSqm: 312,
+    level1Area: 123,
+    level2Area: 108,
+    stories: 2,
+    isTower: false,
+    towerFloors: 1,
+    activeTowerFloor: 1,
+  };
   private lastGroundKey = '';
   private frameId = 0;
   private renderBusy = false;
@@ -127,34 +164,65 @@ export class ArchitecturalViewer {
   private walkLevel: 1 | 2 = 1;
   private pointerDownPos = { x: 0, y: 0 };
   private lastHudPush = 0;
+  private lastLightingKey = '';
+  private lastInteriorKey = '';
+  private lastShadowVisKey = '';
+  private lastOrbitDeg = -999;
+  private lastCamSig = '';
+  private lastLabelsSig = '';
+  private floorplanOpen = false;
+  private qualityPref: QualityPreference = 'auto';
+  private effectiveTier: QualityTier = 'balanced';
+  private qualityProfile: QualityProfile;
+  private gpuRenderer = '';
+  private currentDpr = 1;
+  private dragActive = false;
+  private dragFrameDeltas: number[] = [];
+  private restoreDprTimer = 0;
 
   constructor(
     container: HTMLElement,
     initialState: ViewerState,
-    callbacks: ViewerCallbacks
+    callbacks: ViewerCallbacks,
+    initialBlueprint: ArchitecturalBlueprint | null = null
   ) {
     this.container = container;
     this.state = { ...initialState };
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareWebGL();
+    this.qualityPref = initialState.qualityPreference ?? loadQualityPreference();
+    this.effectiveTier = resolveQualityTier(this.qualityPref, this.isSoftwareGl);
+    this.qualityProfile = getQualityProfile(this.effectiveTier, this.isSoftwareGl);
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
 
+    callbacks.onLoadProgress?.('Initializing 3D engine...');
+
     // Renderer
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && this.qualityProfile.antialias,
       powerPreference: 'high-performance',
     });
+    this.gpuRenderer = getGpuRendererString(this.renderer.getContext());
+    if (this.qualityPref === 'auto') {
+      const refined = resolveQualityTier('auto', this.isSoftwareGl, this.gpuRenderer);
+      if (refined !== this.effectiveTier) {
+        this.effectiveTier = refined;
+        this.qualityProfile = getQualityProfile(refined, this.isSoftwareGl);
+      }
+    }
+
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = initialState.exposure;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
-    );
+    this.currentDpr = this.computeIdleDpr();
+    this.renderer.setPixelRatio(this.currentDpr);
     this.renderer.setSize(width, height);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled = this.qualityProfile.shadowEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     container.appendChild(this.renderer.domElement);
 
     // Scene (procedural sky PMREM baked right after lighting rig init)
@@ -169,7 +237,7 @@ export class ArchitecturalViewer {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(...initPreset.target);
     this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.065;
+    this.controls.dampingFactor = 0.08;
     this.controls.minDistance = 1.6;
     this.controls.maxDistance = 210.0;
     this.controls.maxPolarAngle = Math.PI * 0.494;
@@ -177,16 +245,78 @@ export class ArchitecturalViewer {
     this.controls.autoRotateSpeed = initialState.rotateSpeed * 2.2;
     this.controls.update();
 
-    // Build Procedural Textures, Materials, Architecture, Neighborhood & Lighting
-    this.maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.textures = createProceduralTextures(this.maxAniso);
+    // Build / reuse Procedural Textures, Materials, Architecture, Neighborhood & Lighting
+    callbacks.onLoadProgress?.('Preparing materials...');
+    this.maxAniso = Math.min(
+      this.qualityProfile.tier === 'performance' ? 2 : 4,
+      this.renderer.capabilities.getMaxAnisotropy()
+    );
+    this.textures = getCachedProceduralTextures(this.maxAniso);
     this.materials = createArchitecturalMaterials(this.textures, this.isSoftwareGl);
-    this.building = buildArchitecturalModel(this.materials, this.isSoftwareGl);
+    this.materials.applyQualityFinish(this.qualityProfile.usePhysicalFinish);
+
+    setGlobalVegetationQuality({
+      leafDensityScale: this.qualityProfile.foliageDensity,
+      castTreeShadows: this.qualityProfile.heroTreeShadows,
+    });
+
+    callbacks.onLoadProgress?.('Building architecture...');
+    this.currentBlueprint = initialBlueprint;
+    if (initialBlueprint) {
+      const themeToUse = initialBlueprint.interiorTheme ?? initialState.interiorTheme;
+      this.activeInteriorTheme = themeToUse;
+      const built = buildFromBlueprint(initialBlueprint, this.materials, {
+        interiorTheme: themeToUse,
+      });
+      this.building = built.model;
+      this.activeRooms = built.rooms;
+      this.activeStories = initialBlueprint.stories;
+      this.isTower = Boolean(built.isTower);
+      this.towerFloorsCount = built.towerFloors ?? initialBlueprint.stories;
+      this.currentTowerFloor = built.activeTowerFloor ?? 1;
+      this.activeCoords = initialBlueprint.siteContext
+        ? { lat: initialBlueprint.siteContext.lat, lng: initialBlueprint.siteContext.lng }
+        : null;
+      this.loadedMeta = {
+        rooms: built.rooms,
+        totalAreaSqm: built.totalAreaSqm,
+        level1Area: built.level1Area,
+        level2Area: built.level2Area,
+        stories: initialBlueprint.stories,
+        isTower: Boolean(built.isTower),
+        towerFloors: built.towerFloors ?? initialBlueprint.stories,
+        activeTowerFloor: built.activeTowerFloor ?? 1,
+        canonicalSpec: built.canonicalSpec,
+        verificationReport: built.verificationReport,
+      };
+    } else {
+      this.building = buildArchitecturalModel(this.materials, this.isSoftwareGl, {
+        grassDensity: this.qualityProfile.grassDensity,
+      });
+    }
+    this.freezeStaticMatrices(this.building.root, new Set([
+      this.building.root,
+      this.building.level2Group,
+      this.building.roofGroup,
+      this.building.waterMesh,
+    ]));
     this.scene.add(this.building.root);
-    this.neighborhood = buildNeighborhood(this.materials);
+
+    callbacks.onLoadProgress?.('Setting up environment...');
+    this.neighborhood = buildNeighborhood(this.materials, {
+      neighborTreeShadows: this.qualityProfile.neighborTreeShadows,
+      streetPointLights: this.qualityProfile.streetPointLights,
+    });
+    this.freezeStaticMatrices(this.neighborhood.group, new Set());
     this.scene.add(this.neighborhood.group);
     this.siteGround = createSiteGroundManager(this.scene);
     this.lighting = createLightingRig(this.scene, this.isSoftwareGl);
+    this.lighting.setTowerScale(this.isTower);
+    this.lighting.applyShadowQuality(
+      this.qualityProfile.shadowMapSize,
+      this.qualityProfile.shadowEnabled
+    );
+    this.lighting.setCloudOctaves(this.qualityProfile.cloudOctaves);
 
     // Configure raycaster for room proxy layer 1
     this.raycaster.layers.set(1);
@@ -194,13 +324,113 @@ export class ArchitecturalViewer {
     // Initial state sync
     this.applySceneState(initialState, true);
 
-    if (!this.isSoftwareGl) {
+    if (!this.isSoftwareGl && this.qualityProfile.tier !== 'performance') {
       this.renderer.compile(this.scene, this.camera);
     }
+
+    // Notify React of resolved effective tier
+    this.callbacks.onQualityChange?.({
+      preference: this.qualityPref,
+      effectiveTier: this.effectiveTier,
+    });
 
     // Bind events
     this.bindEvents();
     this.requestRender();
+  }
+
+  private computeIdleDpr(): number {
+    if (this.isSoftwareGl) return 1;
+    return Math.min(window.devicePixelRatio || 1, this.qualityProfile.maxDprIdle);
+  }
+
+  private computeDragDpr(): number {
+    if (this.isSoftwareGl) return 1;
+    return Math.min(window.devicePixelRatio || 1, this.qualityProfile.maxDprDrag);
+  }
+
+  private applyPixelRatio(targetDpr: number) {
+    if (Math.abs(targetDpr - this.currentDpr) < 0.04) return;
+    this.currentDpr = targetDpr;
+    this.renderer.setPixelRatio(targetDpr);
+    const width = this.container.clientWidth || window.innerWidth;
+    const height = this.container.clientHeight || window.innerHeight;
+    this.renderer.setSize(width, height, false);
+  }
+
+  private freezeStaticMatrices(root: THREE.Object3D, dynamicRoots: Set<THREE.Object3D>) {
+    root.updateMatrixWorld(true);
+    root.traverse((obj) => {
+      if (dynamicRoots.has(obj)) return;
+      obj.matrixAutoUpdate = false;
+    });
+  }
+
+  public getQualityStatus(): { preference: QualityPreference; effectiveTier: QualityTier } {
+    return { preference: this.qualityPref, effectiveTier: this.effectiveTier };
+  }
+
+  public setQualityPreference(pref: QualityPreference) {
+    this.qualityPref = pref;
+    this.state.qualityPreference = pref;
+    const nextTier = resolveQualityTier(pref, this.isSoftwareGl, this.gpuRenderer);
+    this.applyEffectiveTier(nextTier);
+  }
+
+  private applyEffectiveTier(tier: QualityTier) {
+    const profile = getQualityProfile(tier, this.isSoftwareGl);
+    this.effectiveTier = profile.tier;
+    this.qualityProfile = profile;
+    this.dragFrameDeltas.length = 0;
+
+    setGlobalVegetationQuality({
+      leafDensityScale: profile.foliageDensity,
+      castTreeShadows: profile.heroTreeShadows,
+    });
+
+    this.materials.applyQualityFinish(profile.usePhysicalFinish);
+    this.renderer.shadowMap.enabled = profile.shadowEnabled;
+    this.lighting.applyShadowQuality(profile.shadowMapSize, profile.shadowEnabled);
+    this.lighting.setCloudOctaves(profile.cloudOctaves);
+    this.neighborhood.setQualityOptions({
+      streetPointLights: profile.streetPointLights,
+      neighborTreeShadows: profile.neighborTreeShadows,
+    });
+
+    // Update hero tree leaf shadow casting live without rebuilding meshes
+    this.building.siteGroup.traverse((obj) => {
+      if (obj.userData.isLeafCards) {
+        obj.castShadow = profile.heroTreeShadows;
+      }
+    });
+
+    applyInteriorLighting(
+      this.building,
+      this.materials,
+      this.state.interiorLights,
+      this.state.interiorDimmer,
+      profile.maxHeroPointLights
+    );
+    this.applyPixelRatio(this.computeIdleDpr());
+    this.renderer.shadowMap.needsUpdate = true;
+
+    this.callbacks.onQualityChange?.({
+      preference: this.qualityPref,
+      effectiveTier: this.effectiveTier,
+    });
+    this.requestRender();
+  }
+
+  public setFloorplanOpen(open: boolean) {
+    this.floorplanOpen = open;
+    if (open) {
+      this.lastCamSig = '';
+      this.pushHudTelemetry();
+    }
+  }
+
+  public getLoadedMeta() {
+    return this.loadedMeta;
   }
 
   private bindEvents() {
@@ -215,6 +445,7 @@ export class ArchitecturalViewer {
     dom.addEventListener('webglcontextrestored', this.handleContextRestored);
 
     this.controls.addEventListener('start', this.handleControlStart);
+    this.controls.addEventListener('end', this.handleControlEnd);
     this.controls.addEventListener('change', this.handleControlChange);
   }
 
@@ -229,9 +460,24 @@ export class ArchitecturalViewer {
   };
 
   private handleControlStart = () => {
+    this.dragActive = true;
+    window.clearTimeout(this.restoreDprTimer);
     if (this.cameraTransitioning) {
       this.cameraTransitioning = false;
     }
+  };
+
+  private handleControlEnd = () => {
+    this.dragActive = false;
+    window.clearTimeout(this.restoreDprTimer);
+    this.restoreDprTimer = window.setTimeout(() => {
+      if (this.disposed || this.dragActive) return;
+      const idle = this.computeIdleDpr();
+      if (Math.abs(idle - this.currentDpr) >= 0.04) {
+        this.applyPixelRatio(idle);
+        this.requestRender();
+      }
+    }, 220);
   };
 
   private handleControlChange = () => {
@@ -379,25 +625,43 @@ export class ArchitecturalViewer {
 
     this.syncSiteGround(useRealGround, s.siteGroundMode);
 
-    // Lighting & atmosphere (+ dynamic procedural sky PMREM reflections)
-    this.lighting.update({
-      azimuthDeg: s.sunAzimuth,
-      elevationDeg: s.sunElevation,
-      isNight: s.lightingPreset === 'night',
-      interiorLights: s.interiorLights,
-      interiorDimmer: s.interiorDimmer,
-      isSoftwareGl: this.isSoftwareGl,
-    });
-    if (!this.isSoftwareGl || instant) {
-      this.lighting.bakeEnvironment(this.renderer, instant);
+    // Lighting & atmosphere — only update GPU lights / PMREM / shadows when actually changed
+    const lightingKey = `${Math.round(s.sunAzimuth)}:${Math.round(s.sunElevation)}:${s.lightingPreset}`;
+    const shadowVisKey = `${this.building.roofGroup.visible}:${this.building.level2Group.visible}:${s.showGlazing}:${s.showFurniture}:${this.activeBuildStage ?? 'all'}`;
+    const interiorKey = `${s.interiorLights}:${s.interiorDimmer.toFixed(2)}`;
+
+    if (instant || lightingKey !== this.lastLightingKey) {
+      this.lastLightingKey = lightingKey;
+      this.lighting.update({
+        azimuthDeg: s.sunAzimuth,
+        elevationDeg: s.sunElevation,
+        isNight: s.lightingPreset === 'night',
+        interiorLights: s.interiorLights,
+        interiorDimmer: s.interiorDimmer,
+        isSoftwareGl: this.isSoftwareGl,
+      });
+      if (!this.isSoftwareGl || instant) {
+        this.lighting.bakeEnvironment(this.renderer, instant);
+      }
+      this.renderer.shadowMap.needsUpdate = true;
     }
-    applyInteriorLighting(
-      this.building,
-      this.materials,
-      s.interiorLights,
-      s.interiorDimmer
-    );
-    this.neighborhood.setNightGlow(s.interiorLights, s.interiorDimmer);
+
+    if (instant || shadowVisKey !== this.lastShadowVisKey) {
+      this.lastShadowVisKey = shadowVisKey;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+
+    if (instant || interiorKey !== this.lastInteriorKey) {
+      this.lastInteriorKey = interiorKey;
+      applyInteriorLighting(
+        this.building,
+        this.materials,
+        s.interiorLights,
+        s.interiorDimmer,
+        this.qualityProfile.maxHeroPointLights
+      );
+      this.neighborhood.setNightGlow(s.interiorLights, s.interiorDimmer);
+    }
 
     // Rotation control
     this.controls.autoRotate = !this.isSoftwareGl && s.autoRotate && !s.walkMode;
@@ -407,6 +671,7 @@ export class ArchitecturalViewer {
   private applyExplodedOffsets(e: number) {
     this.building.level2Group.position.y = e * 4.1;
     this.building.roofGroup.position.y = e * 8.2;
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   public flyToView(mode: ViewMode) {
@@ -588,7 +853,9 @@ export class ArchitecturalViewer {
     let verificationReport: SceneVerificationReport | undefined;
 
     if (!bp) {
-      this.building = buildArchitecturalModel(this.materials, this.isSoftwareGl);
+      this.building = buildArchitecturalModel(this.materials, this.isSoftwareGl, {
+        grassDensity: this.qualityProfile.grassDensity,
+      });
       this.activeCoords = null;
       this.lastGroundKey = '';
       // Reset flagship base tints
@@ -631,19 +898,28 @@ export class ArchitecturalViewer {
     this.towerFloorsCount = towerFloors;
     this.currentTowerFloor = activeTowerFloor;
     this.lighting.setTowerScale(isTower);
+    this.freezeStaticMatrices(this.building.root, new Set([
+      this.building.root,
+      this.building.level2Group,
+      this.building.roofGroup,
+      this.building.waterMesh,
+    ]));
     this.scene.add(this.building.root);
+    this.lastInteriorKey = '';
+    this.lastShadowVisKey = '';
     this.applySceneState(this.state, true);
     if (!this.isTower) {
       applyBuildStageVisibility(this.building.root, this.activeBuildStage);
     }
-    if (!this.isSoftwareGl) {
+    this.renderer.shadowMap.needsUpdate = true;
+    if (!this.isSoftwareGl && this.qualityProfile.tier !== 'performance') {
       this.renderer.compile(this.scene, this.camera);
     }
     if (!options?.preserveCamera) {
       this.flyToView('exterior');
     }
     this.requestRender();
-    return {
+    this.loadedMeta = {
       rooms: resultRooms,
       totalAreaSqm,
       level1Area,
@@ -655,6 +931,7 @@ export class ArchitecturalViewer {
       canonicalSpec,
       verificationReport,
     };
+    return this.loadedMeta;
   }
 
   public setBuildStage(stage: number | null) {
@@ -681,6 +958,7 @@ export class ArchitecturalViewer {
         this.state.viewMode === 'level2';
       this.building.roofGroup.visible = this.state.showRoof && !hideRoofForPlan;
     }
+    this.renderer.shadowMap.needsUpdate = true;
     this.requestRender();
   }
 
@@ -1033,12 +1311,37 @@ export class ArchitecturalViewer {
         this.textures.waterNormal.offset.y += dt * 0.018;
       }
 
+      const renderStartMs = performance.now();
       this.controls.update();
       this.renderer.render(this.scene, this.camera);
+      const frameCostMs = performance.now() - renderStartMs;
 
-      // Update projected room labels & 2D minimap tracker (throttled ~25fps)
+      // Dynamic resolution & auto-tier governor during active motion only (zero idle CPU cost)
+      if (!this.isSoftwareGl && (this.dragActive || this.cameraTransitioning || this.controls.autoRotate)) {
+        const dtMs = Math.max(dt * 1000, frameCostMs);
+        if (dtMs > 28 && this.currentDpr > this.computeDragDpr() + 0.04) {
+          this.applyPixelRatio(this.computeDragDpr());
+        }
+        if (this.qualityPref === 'auto' && this.dragActive) {
+          this.dragFrameDeltas.push(dtMs);
+          if (this.dragFrameDeltas.length >= 12) {
+            const avg =
+              this.dragFrameDeltas.reduce((sum, v) => sum + v, 0) /
+              this.dragFrameDeltas.length;
+            this.dragFrameDeltas.length = 0;
+            if (avg > 45) {
+              const lower = stepDownTier(this.effectiveTier);
+              if (lower) {
+                this.applyEffectiveTier(lower);
+              }
+            }
+          }
+        }
+      }
+
+      // Update projected room labels & 2D minimap tracker (throttled ~10fps + dirty-checked)
       const now = performance.now();
-      if (now - this.lastHudPush > 40) {
+      if (now - this.lastHudPush > 100) {
         this.lastHudPush = now;
         this.pushHudTelemetry();
       }
@@ -1083,29 +1386,39 @@ export class ArchitecturalViewer {
   }
 
   private pushHudTelemetry() {
-    // 1. Orbit azimuth readout
+    // 1. Orbit azimuth readout (only push to React when integer degree changed)
     const dx = this.camera.position.x - this.controls.target.x;
     const dz = this.camera.position.z - this.controls.target.z;
-    const deg = ((THREE.MathUtils.radToDeg(Math.atan2(dx, dz)) % 360) + 360) % 360;
-    this.callbacks.onOrbitAngle(Math.round(deg));
+    const deg = Math.round(((THREE.MathUtils.radToDeg(Math.atan2(dx, dz)) % 360) + 360) % 360);
+    if (deg !== this.lastOrbitDeg) {
+      this.lastOrbitDeg = deg;
+      this.callbacks.onOrbitAngle(deg);
+    }
 
-    // 2. Minimap camera tracker
-    this.camera.getWorldDirection(_forward);
-    const yaw = Math.atan2(_forward.x, -_forward.z);
-    const lvl: 1 | 2 =
-      this.state.viewMode === 'level2' || this.camera.position.y > 4.2 ? 2 : 1;
-    this.callbacks.onCameraPose({
-      x: this.camera.position.x,
-      z: this.camera.position.z,
-      yaw,
-      level: lvl,
-    });
+    // 2. Minimap camera tracker (only push when floorplan minimap is actually open & moved)
+    if (this.floorplanOpen) {
+      this.camera.getWorldDirection(_forward);
+      const yaw = Math.atan2(_forward.x, -_forward.z);
+      const lvl: 1 | 2 =
+        this.state.viewMode === 'level2' || this.camera.position.y > 4.2 ? 2 : 1;
+      const sig = `${Math.round(this.camera.position.x * 10)}:${Math.round(this.camera.position.z * 10)}:${Math.round(yaw * 25)}:${lvl}`;
+      if (sig !== this.lastCamSig) {
+        this.lastCamSig = sig;
+        this.callbacks.onCameraPose({
+          x: this.camera.position.x,
+          z: this.camera.position.z,
+          yaw,
+          level: lvl,
+        });
+      }
+    }
 
-    // 3. 3D Room Markers
+    // 3. 3D Room Markers (only push when enabled & positions moved > 1px)
     if (this.state.showLabels) {
       const w = this.container.clientWidth || window.innerWidth;
       const h = this.container.clientHeight || window.innerHeight;
       const labels: ProjectedLabel[] = [];
+      let sig = '';
       for (const room of this.activeRooms) {
         if (room.level === 2 && !this.building.level2Group.visible) continue;
         if (room.level === 1 && this.state.viewMode === 'level2') continue;
@@ -1116,16 +1429,22 @@ export class ArchitecturalViewer {
         _vec3.set(room.markerPos[0], room.markerPos[1] + yOff, room.markerPos[2]);
         _vec3.project(this.camera);
         const visible = _vec3.z > -1 && _vec3.z < 1 && Math.abs(_vec3.x) < 0.96 && Math.abs(_vec3.y) < 0.92;
+        const px = (_vec3.x * 0.5 + 0.5) * w;
+        const py = (-_vec3.y * 0.5 + 0.5) * h;
+        sig += `${room.id}:${visible ? 1 : 0}:${Math.round(px)}:${Math.round(py)}|`;
         labels.push({
           id: room.id,
           label: room.shortLabel,
           level: room.level,
-          x: (_vec3.x * 0.5 + 0.5) * w,
-          y: (-_vec3.y * 0.5 + 0.5) * h,
+          x: px,
+          y: py,
           visible,
         });
       }
-      this.callbacks.onLabelsUpdate(labels);
+      if (sig !== this.lastLabelsSig) {
+        this.lastLabelsSig = sig;
+        this.callbacks.onLabelsUpdate(labels);
+      }
     }
   }
 
@@ -1133,6 +1452,7 @@ export class ArchitecturalViewer {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
+    window.clearTimeout(this.restoreDprTimer);
 
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
@@ -1145,6 +1465,7 @@ export class ArchitecturalViewer {
     dom.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
     this.controls.removeEventListener('start', this.handleControlStart);
+    this.controls.removeEventListener('end', this.handleControlEnd);
     this.controls.removeEventListener('change', this.handleControlChange);
     this.controls.dispose();
 

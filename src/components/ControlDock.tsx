@@ -21,6 +21,12 @@ import {
   type ViewerState,
 } from '../data/buildingData';
 
+import {
+  formatTierLabel,
+  type QualityPreference,
+  type QualityTier,
+} from '../scene/quality';
+
 type DockTab = 'tour' | 'lighting' | 'model';
 
 interface ControlDockProps {
@@ -29,6 +35,7 @@ interface ControlDockProps {
   stories: 1 | 2;
   collapsed: boolean;
   orbitAngleDeg: number;
+  effectiveQualityTier: QualityTier;
   onToggleCollapse: () => void;
   onPatch: (patch: Partial<ViewerState>) => void;
   onSelectPreset: (id: LightingPresetId) => void;
@@ -36,6 +43,7 @@ interface ControlDockProps {
   onOrbitAngleChange: (deg: number) => void;
   onToggleTour: () => void;
   onWalkLevel: (level: 1 | 2) => void;
+  onSelectQuality: (pref: QualityPreference) => void;
 }
 
 const VIEW_MODES: ViewMode[] = ['exterior', 'street', 'cutaway', 'level1', 'level2', 'top'];
@@ -46,6 +54,7 @@ export function ControlDock({
   stories,
   collapsed,
   orbitAngleDeg,
+  effectiveQualityTier,
   onToggleCollapse,
   onPatch,
   onSelectPreset,
@@ -53,6 +62,7 @@ export function ControlDock({
   onOrbitAngleChange,
   onToggleTour,
   onWalkLevel,
+  onSelectQuality,
 }: ControlDockProps) {
   const [tab, setTab] = useState<DockTab>('tour');
   const availableViewModes =
@@ -344,85 +354,119 @@ export function ControlDock({
           </div>
         )}
 
-        {/* Tab 3: Rotation, Exploded Stack & Visibility Layers */}
+        {/* Tab 3: Rotation, Exploded Stack, Visibility Layers & Quality */}
         {tab === 'model' && (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_1fr_1fr_auto]">
-            <label className="flex flex-col gap-0.5">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[#a3a098]">Orbit Angle</span>
-                <span className="font-mono-num text-[#f3f1ed]">{orbitAngleDeg}°</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={360}
-                step={1}
-                value={orbitAngleDeg}
-                onChange={(e) => onOrbitAngleChange(Number(e.target.value))}
-                className="studio-slider"
-              />
-            </label>
+          <div className="flex flex-col gap-2.5">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_1fr_1fr_auto]">
+              <label className="flex flex-col gap-0.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[#a3a098]">Orbit Angle</span>
+                  <span className="font-mono-num text-[#f3f1ed]">{orbitAngleDeg}°</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={360}
+                  step={1}
+                  value={orbitAngleDeg}
+                  onChange={(e) => onOrbitAngleChange(Number(e.target.value))}
+                  className="studio-slider"
+                />
+              </label>
 
-            <label className="flex flex-col gap-0.5">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[#a3a098]">Explode Floors</span>
-                <span className="font-mono-num text-[#f3f1ed]">
-                  {Math.round(state.exploded * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={state.exploded}
-                onChange={(e) => onPatch({ exploded: Number(e.target.value) })}
-                className="studio-slider"
-              />
-            </label>
+              <label className="flex flex-col gap-0.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[#a3a098]">Explode Floors</span>
+                  <span className="font-mono-num text-[#f3f1ed]">
+                    {Math.round(state.exploded * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={state.exploded}
+                  onChange={(e) => onPatch({ exploded: Number(e.target.value) })}
+                  className="studio-slider"
+                />
+              </label>
 
-            <label className="flex flex-col gap-0.5">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[#a3a098]">Exposure</span>
-                <span className="font-mono-num text-[#f3f1ed]">
-                  {state.exposure.toFixed(2)}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0.75}
-                max={1.45}
-                step={0.02}
-                value={state.exposure}
-                onChange={(e) => onPatch({ exposure: Number(e.target.value) })}
-                className="studio-slider"
-              />
-            </label>
+              <label className="flex flex-col gap-0.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[#a3a098]">Exposure</span>
+                  <span className="font-mono-num text-[#f3f1ed]">
+                    {state.exposure.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.75}
+                  max={1.45}
+                  step={0.02}
+                  value={state.exposure}
+                  onChange={(e) => onPatch({ exposure: Number(e.target.value) })}
+                  className="studio-slider"
+                />
+              </label>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  ['showNeighborhood', 'Area'],
-                  ['showRoof', 'Roof'],
-                  ['showGlazing', 'Glass'],
-                  ['showFurniture', 'Furn.'],
-                  ['showLabels', 'Labels'],
-                ] as const
-              ).map(([key, lbl]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => onPatch({ [key]: !state[key] })}
-                  className={`flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1.5 text-[11px] font-medium transition-colors ${
-                    state[key]
-                      ? 'border-[#d9a460]/60 bg-[#d9a460]/18 text-[#f7d9ab]'
-                      : 'border-white/10 bg-white/4 text-[#9b9a94] hover:text-white'
-                  }`}
-                >
-                  <Eye className="h-3 w-3" />
-                  <span>{lbl}</span>
-                </button>
-              ))}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    ['showNeighborhood', 'Area'],
+                    ['showRoof', 'Roof'],
+                    ['showGlazing', 'Glass'],
+                    ['showFurniture', 'Furn.'],
+                    ['showLabels', 'Labels'],
+                  ] as const
+                ).map(([key, lbl]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => onPatch({ [key]: !state[key] })}
+                    className={`flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                      state[key]
+                        ? 'border-[#d9a460]/60 bg-[#d9a460]/18 text-[#f7d9ab]'
+                        : 'border-white/10 bg-white/4 text-[#9b9a94] hover:text-white'
+                    }`}
+                  >
+                    <Eye className="h-3 w-3" />
+                    <span>{lbl}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/8 pt-2">
+              <div className="flex items-center gap-1.5">
+                <span className="pr-1 text-[11px] text-[#8d8a82]">Quality:</span>
+                {(
+                  [
+                    ['auto', 'Auto'],
+                    ['performance', 'Fast'],
+                    ['balanced', 'Balanced'],
+                    ['high', 'High'],
+                  ] as const
+                ).map(([pref, label]) => (
+                  <button
+                    key={pref}
+                    type="button"
+                    onClick={() => onSelectQuality(pref)}
+                    className={`whitespace-nowrap shrink-0 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      state.qualityPreference === pref
+                        ? 'border-[#d9a460]/70 bg-[#d9a460]/20 text-[#f7d9ab]'
+                        : 'border-white/10 bg-white/4 text-[#b8b4ac] hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[11px] text-[#8d8a82]">
+                {state.qualityPreference === 'auto'
+                  ? `Auto · ${formatTierLabel(effectiveQualityTier)}`
+                  : formatTierLabel(effectiveQualityTier)}
+              </span>
             </div>
           </div>
         )}

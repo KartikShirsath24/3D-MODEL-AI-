@@ -25,11 +25,13 @@ function ArchitecturalImage({
   alt,
   className = '',
   fallbackTitle,
+  priority = false,
 }: {
   src: string;
   alt: string;
   className?: string;
   fallbackTitle: string;
+  priority?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
 
@@ -52,6 +54,9 @@ function ArchitecturalImage({
     <img
       src={src}
       alt={alt}
+      loading={priority ? 'eager' : 'lazy'}
+      decoding="async"
+      fetchPriority={priority ? 'high' : 'auto'}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={className}
@@ -135,9 +140,9 @@ const FEATURED_PROJECTS: Array<{
 
 export function HomePage({ onEnterStudio, savedCount }: HomePageProps) {
   return (
-    <div className="h-screen w-screen overflow-y-auto overflow-x-hidden bg-[#0f1217] text-[#f3f1ed] scroll-smooth">
+    <div className="h-[100dvh] w-screen overflow-y-auto overflow-x-hidden bg-[#0f1217] text-[#f3f1ed]">
       {/* Top Bar Contract: exactly 3 zones (Wordmark — 4 single-line links — 1 primary CTA) */}
-      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0f1217]/92 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0f1217]/97">
         <div className="mx-auto flex h-16 max-w-[1280px] items-center justify-between gap-8 px-6 lg:px-10">
           <a
             href="#top"
@@ -192,6 +197,7 @@ export function HomePage({ onEnterStudio, savedCount }: HomePageProps) {
           src={heroVillaImg}
           alt="Modern two-story limestone and cedar courtyard pavilion reflected in a calm pool at golden hour"
           fallbackTitle="Courtyard Pavilion — Architectural Visualization"
+          priority
           className="absolute inset-0 h-full w-full object-cover object-center"
         />
         <div

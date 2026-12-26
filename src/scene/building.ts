@@ -115,7 +115,8 @@ function addGlassRailing(
 
 export function buildArchitecturalModel(
   m: ArchitecturalMaterials,
-  _isSoftwareGl: boolean
+  _isSoftwareGl: boolean,
+  opts: { grassDensity?: number } = {}
 ): BuildingModel {
   const root = new THREE.Group();
   const siteGroup = new THREE.Group();
@@ -157,14 +158,16 @@ export function buildArchitecturalModel(
   siteLawn.userData.isSiteLawn = true;
 
   // Natural 3D grass blade tufts framing terrace, pool coping, walkway & planter seams
+  const grassScale = THREE.MathUtils.clamp(opts.grassDensity ?? 1.0, 0.25, 1.0);
+  const scaleGrass = (n: number) => Math.max(12, Math.round(n * grassScale));
   const grassTufts = createGrassTuftField([
-    { x1: -9.5, z1: 7.9, x2: -9.5, z2: 12.8, count: 95, spread: 0.7 },
-    { x1: 9.4, z1: 7.6, x2: 9.4, z2: 13.0, count: 95, spread: 0.7 },
-    { x1: -5.8, z1: 13.15, x2: 4.8, z2: 13.15, count: 110, spread: 0.65 },
-    { x1: -0.75, z1: -5.2, x2: -0.75, z2: -12.0, count: 80, spread: 0.5 },
-    { x1: 1.75, z1: -5.2, x2: 1.75, z2: -12.0, count: 80, spread: 0.5 },
-    { x1: 9.65, z1: -2.6, x2: 9.65, z2: 5.1, count: 70, spread: 0.45 },
-    { x1: -10.8, z1: -4.9, x2: -10.8, z2: 1.4, count: 65, spread: 0.45 },
+    { x1: -9.5, z1: 7.9, x2: -9.5, z2: 12.8, count: scaleGrass(95), spread: 0.7 },
+    { x1: 9.4, z1: 7.6, x2: 9.4, z2: 13.0, count: scaleGrass(95), spread: 0.7 },
+    { x1: -5.8, z1: 13.15, x2: 4.8, z2: 13.15, count: scaleGrass(110), spread: 0.65 },
+    { x1: -0.75, z1: -5.2, x2: -0.75, z2: -12.0, count: scaleGrass(80), spread: 0.5 },
+    { x1: 1.75, z1: -5.2, x2: 1.75, z2: -12.0, count: scaleGrass(80), spread: 0.5 },
+    { x1: 9.65, z1: -2.6, x2: 9.65, z2: 5.1, count: scaleGrass(70), spread: 0.45 },
+    { x1: -10.8, z1: -4.9, x2: -10.8, z2: 1.4, count: scaleGrass(65), spread: 0.45 },
   ]);
   siteGroup.add(grassTufts);
 

@@ -41,6 +41,12 @@ import {
   type CameraTrackerPose,
   type ProjectedLabel,
 } from './scene/viewer';
+import {
+  loadQualityPreference,
+  saveQualityPreference,
+  type QualityPreference,
+  type QualityTier,
+} from './scene/quality';
 import { ControlDock } from './components/ControlDock';
 import { ArchitectBuildRail } from './components/ArchitectBuildRail';
 import { AtelierAIChat } from './components/AtelierAIChat';
@@ -94,7 +100,12 @@ export default function App() {
   const pendingLaunchRef = useRef<StudioLaunchIntent | null>(null);
 
   const [showHome, setShowHome] = useState(true);
-  const [state, setState] = useState<ViewerState>(DEFAULT_VIEWER_STATE);
+  const [state, setState] = useState<ViewerState>(() => ({
+    ...DEFAULT_VIEWER_STATE,
+    qualityPreference: loadQualityPreference(),
+  }));
+  const [effectiveQualityTier, setEffectiveQualityTier] = useState<QualityTier>('balanced');
+  const [studioLoadingStage, setStudioLoadingStage] = useState<string | null>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [showFloorplan, setShowFloorplan] = useState(false);
   const [showGenerator, setShowGenerator] = useState(false);
@@ -165,69 +176,140 @@ export default function App() {
     [activeRooms]
   );
 
-  // Mount Three.js viewer when entering the live 3D Studio
+  // Mount Three.js viewer when entering the live 3D Studio (yields 1 frame so loading overlay paints immediately)
   useEffect(() => {
-    if (showHome) return;
+    if (showHome) {
+      setStudioLoadingStage(null);
+      return;
+    }
     const el = mountRef.current;
     if (!el) return;
 
-    const viewer = new ArchitecturalViewer(el, DEFAULT_VIEWER_STATE, {
-      onSelectRoom: (id) => {
-        if (id) {
-          setState((prev) => ({ ...prev, activeRoomId: id, tourPlaying: false }));
-        }
-      },
-      onLabelsUpdate: (next) => setLabels(next),
-      onCameraPose: (pose) => setCameraPose(pose),
-      onOrbitAngle: (deg) => setOrbitAngleDeg(deg),
-      onContextLost: () => setContextLost(true),
-      onContextRestored: () => setContextLost(false),
-      onSiteGroundStatus: (status) => setSiteGroundStatus(status),
-    });
-    viewerRef.current = viewer;
+    let cancelled = false;
+    let mountedViewer: ArchitecturalViewer | null = null;
+    setStudioLoadingStage('Preparing 3D studio...');
 
-    // Handle deep-link launch intents from the Home Page
-    const intent = pendingLaunchRef.current;
-    pendingLaunchRef.current = null;
-    if (intent === 'empire-tower') {
-      const res = viewer.loadBlueprint(EMPIRE_TOWER_PRESET, 'studio');
-      setCurrentBlueprint({
-        ...EMPIRE_TOWER_PRESET,
-        canonicalSpec: res.canonicalSpec ?? EMPIRE_TOWER_PRESET.canonicalSpec,
-        verificationReport: res.verificationReport ?? EMPIRE_TOWER_PRESET.verificationReport,
-      });
-      setActiveRooms(res.rooms);
-      setTowerMeta({
-        isTower: res.isTower,
-        towerFloors: res.towerFloors,
-        activeTowerFloor: res.activeTowerFloor,
-      });
-      setHomeMeta({
-        name: EMPIRE_TOWER_PRESET.name,
-        totalAreaSqm: res.totalAreaSqm,
-        level1Area: res.level1Area,
-        level2Area: res.level2Area,
-        stories: res.stories,
-      });
-      setState((prev) => ({
-        ...prev,
+    const initTimer = window.setTimeout(() => {
+      if (cancelled || !mountRef.current) return;
+
+      const intent = pendingLaunchRef.current;
+      pendingLaunchRef.current = null;
+      const launchBp = intent === 'empire-tower' ? EMPIRE_TOWER_PRESET : currentBlueprint;
+      const launchGroundMode: SiteGroundMode =
+        intent === 'empire-tower'
+          ? 'studio'
+          : launchBp?.siteContext
+            ? 'satellite'
+            : state.siteGroundMode;
+      const launchPreset =
+        intent === 'empire-tower'
+          ? LIGHTING_PRESETS.find((x) => x.id === EMPIRE_TOWER_PRESET.palette.lightingPreset)
+          : undefined;
+      const launchState: ViewerState = {
+        ...state,
         viewMode: 'exterior',
-        selectedTowerFloor: res.activeTowerFloor,
-      }));
-    } else if (currentBlueprint) {
-      const res = viewer.loadBlueprint(
-        currentBlueprint,
-        currentBlueprint.siteContext ? 'satellite' : 'studio'
+        walkMode: false,
+        tourPlaying: false,
+        siteGroundMode: launchGroundMode,
+        ...(launchPreset
+          ? {
+              lightingPreset: launchPreset.id,
+              sunAzimuth: launchPreset.azimuth,
+              sunElevation: launchPreset.elevation,
+              timeHours: launchPreset.timeHours,
+              interiorLights: launchPreset.interiorLights,
+              interiorDimmer: launchPreset.interiorDimmer,
+              exposure: launchPreset.exposure,
+            }
+          : {}),
+      };
+
+      const viewer = new ArchitecturalViewer(
+        mountRef.current,
+        launchState,
+        {
+          onSelectRoom: (id) => {
+            if (id) {
+              setState((prev) => ({ ...prev, activeRoomId: id, tourPlaying: false }));
+            }
+          },
+          onLabelsUpdate: (next) => setLabels(next),
+          onCameraPose: (pose) => setCameraPose(pose),
+          onOrbitAngle: (deg) => setOrbitAngleDeg(deg),
+          onContextLost: () => setContextLost(true),
+          onContextRestored: () => setContextLost(false),
+          onSiteGroundStatus: (status) => setSiteGroundStatus(status),
+          onQualityChange: (info) => {
+            setEffectiveQualityTier(info.effectiveTier);
+          },
+          onLoadProgress: (stage) => {
+            if (!cancelled) setStudioLoadingStage(stage);
+          },
+        },
+        launchBp
       );
-      setActiveRooms(res.rooms);
-      setVerificationReport(res.verificationReport ?? null);
-    }
+      mountedViewer = viewer;
+      viewerRef.current = viewer;
+      viewer.setFloorplanOpen(showFloorplan);
+
+      const meta = viewer.getLoadedMeta();
+      if (intent === 'empire-tower') {
+        setCurrentBlueprint({
+          ...EMPIRE_TOWER_PRESET,
+          canonicalSpec: meta.canonicalSpec ?? EMPIRE_TOWER_PRESET.canonicalSpec,
+          verificationReport: meta.verificationReport ?? EMPIRE_TOWER_PRESET.verificationReport,
+        });
+        setActiveRooms(meta.rooms);
+        setTowerMeta({
+          isTower: meta.isTower,
+          towerFloors: meta.towerFloors,
+          activeTowerFloor: meta.activeTowerFloor,
+        });
+        setHomeMeta({
+          name: EMPIRE_TOWER_PRESET.name,
+          totalAreaSqm: meta.totalAreaSqm,
+          level1Area: meta.level1Area,
+          level2Area: meta.level2Area,
+          stories: meta.stories,
+        });
+        setState({ ...launchState, selectedTowerFloor: meta.activeTowerFloor });
+      } else if (launchBp) {
+        setActiveRooms(meta.rooms);
+        setTowerMeta({
+          isTower: meta.isTower,
+          towerFloors: meta.towerFloors,
+          activeTowerFloor: meta.activeTowerFloor,
+        });
+        setVerificationReport(meta.verificationReport ?? null);
+        setHomeMeta({
+          name: launchBp.name,
+          totalAreaSqm: meta.totalAreaSqm,
+          level1Area: meta.level1Area,
+          level2Area: meta.level2Area,
+          stories: meta.stories,
+        });
+        setState(launchState);
+      }
+
+      setStudioLoadingStage(null);
+    }, 16);
 
     return () => {
-      viewer.dispose();
-      viewerRef.current = null;
+      cancelled = true;
+      window.clearTimeout(initTimer);
+      if (mountedViewer) {
+        mountedViewer.dispose();
+        viewerRef.current = null;
+      }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showHome]);
+
+  // Gate 2D minimap camera telemetry so closed minimap triggers zero React updates
+  useEffect(() => {
+    if (showHome) return;
+    viewerRef.current?.setFloorplanOpen(showFloorplan);
+  }, [showFloorplan, showHome]);
 
   // Sync React state changes into the Three.js controller without tearing down the canvas
   useEffect(() => {
@@ -748,8 +830,15 @@ export default function App() {
     ]
   );
 
+  const handleSelectQuality = useCallback((pref: QualityPreference) => {
+    saveQualityPreference(pref);
+    setState((prev) => ({ ...prev, qualityPreference: pref }));
+    viewerRef.current?.setQualityPreference(pref);
+  }, []);
+
   const handleEnterStudio = useCallback((intent: StudioLaunchIntent) => {
     pendingLaunchRef.current = intent;
+    setStudioLoadingStage('Preparing 3D studio...');
     setShowGenerator(intent === 'generate' || intent === 'import');
     if (intent === 'generate') setGeneratorTab('generate');
     if (intent === 'import') setGeneratorTab('import');
@@ -807,6 +896,20 @@ export default function App() {
         className="absolute inset-0 h-full w-full"
         aria-label="Interactive 3D architectural building model viewport"
       />
+
+      {/* Lightweight non-blocking Studio mount overlay */}
+      {studioLoadingStage && (
+        <div
+          className="fixed inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-[#14171c] text-center"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="h-6 w-6 animate-spin rounded-full border-2 border-[#d9a460]/30 border-t-[#d9a460]" />
+          <p className="font-display text-sm font-medium tracking-wide text-[#f3f1ed]">
+            {studioLoadingStage}
+          </p>
+        </div>
+      )}
 
       {/* WebGL context-loss fallback */}
       {contextLost && (
@@ -1445,6 +1548,7 @@ export default function App() {
         stories={homeMeta.stories}
         collapsed={dockCollapsed}
         orbitAngleDeg={orbitAngleDeg}
+        effectiveQualityTier={effectiveQualityTier}
         onToggleCollapse={() => setDockCollapsed((c) => !c)}
         onPatch={patchState}
         onSelectPreset={handleSelectPreset}
@@ -1452,6 +1556,7 @@ export default function App() {
         onOrbitAngleChange={handleOrbitAngle}
         onToggleTour={handleToggleTour}
         onWalkLevel={(lvl) => viewerRef.current?.setWalkLevel(lvl)}
+        onSelectQuality={handleSelectQuality}
       />
 
       {/* AI Architectural Model Generator & CAD Importer Modal */}

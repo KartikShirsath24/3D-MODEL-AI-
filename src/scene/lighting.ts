@@ -17,6 +17,8 @@ export interface LightingRig {
   }) => void;
   bakeEnvironment: (renderer: THREE.WebGLRenderer, force?: boolean) => THREE.Texture;
   setTowerScale: (isTower: boolean) => void;
+  applyShadowQuality: (size: number, enabled: boolean) => void;
+  setCloudOctaves: (octaves: number) => void;
   dispose: () => void;
 }
 
@@ -57,6 +59,7 @@ const SKY_FRAG = `
   uniform vec3 uSunColor;
   uniform float uSunGlow;
   uniform float uCloudStrength;
+  uniform float uCloudOctaves;
   varying vec3 vWorldPos;
 
   float hash21(vec2 p) {
@@ -74,6 +77,10 @@ const SKY_FRAG = `
     float c = hash21(i + vec2(0.0, 1.0));
     float d = hash21(i + vec2(1.0, 1.0));
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+
+  float fbm2(vec2 p) {
+    return noise2(p) * 0.667 + noise2(p * 2.04) * 0.333;
   }
 
   float fbm(vec2 p) {
@@ -103,11 +110,16 @@ const SKY_FRAG = `
     col = mix(col, mix(uHorizon, uSunColor, 0.22 * uSunGlow), haze * 0.42);
 
     // Realistic sunlit cirrus / alto-cumulus clouds reflected sharply in glass & pool
-    if (uCloudStrength > 0.01 && dir.y > 0.03) {
+    if (uCloudOctaves > 0.5 && uCloudStrength > 0.01 && dir.y > 0.03) {
       vec2 uv = dir.xz / (dir.y + 0.22) * 0.85 + vec2(0.42, -0.18);
-      float c1 = fbm(uv * 1.45);
-      float c2 = fbm(uv * 3.1 + vec2(2.3, -1.7));
-      float cloud = smoothstep(0.48, 0.82, c1 * 0.72 + c2 * 0.28);
+      float cloud;
+      if (uCloudOctaves >= 3.5) {
+        float c1 = fbm(uv * 1.45);
+        float c2 = fbm(uv * 3.1 + vec2(2.3, -1.7));
+        cloud = smoothstep(0.48, 0.82, c1 * 0.72 + c2 * 0.28);
+      } else {
+        cloud = smoothstep(0.46, 0.82, fbm2(uv * 1.55));
+      }
       float horizonFade = smoothstep(0.03, 0.26, dir.y);
       float sunAmtC = max(dot(dir, normalize(uSunDir)), 0.0);
       vec3 cloudBase = mix(uHorizon, vec3(0.98, 0.98, 1.0), 0.72);
@@ -141,6 +153,7 @@ export function createLightingRig(
       uSunColor: { value: _sunDay.clone() },
       uSunGlow: { value: 0.72 },
       uCloudStrength: { value: 0.56 },
+      uCloudOctaves: { value: isSoftwareGl ? 0.0 : 2.0 },
     },
     vertexShader: SKY_VERT,
     fragmentShader: SKY_FRAG,
@@ -151,10 +164,10 @@ export function createLightingRig(
   // Subtle crisp aerial perspective matching daylight/golden/night horizon
   scene.fog = new THREE.FogExp2(0xd5e4f0, 0.0028);
 
-  // Primary Sun Key Directional Light (4K shadows on hardware GPU for crisp mullions/rafters/leaves)
+  // Primary Sun Key Directional Light (2K shadows: crisp mullions/rafters at 4x lower GPU cost than 4K)
   const sunLight = new THREE.DirectionalLight(0xfff4df, 3.35);
   sunLight.castShadow = !isSoftwareGl;
-  sunLight.shadow.mapSize.set(isSoftwareGl ? 1024 : 4096, isSoftwareGl ? 1024 : 4096);
+  sunLight.shadow.mapSize.set(isSoftwareGl ? 1024 : 2048, isSoftwareGl ? 1024 : 2048);
   let sunRadius = 40;
   const applyShadowBounds = (isTower: boolean) => {
     const d = isTower ? 50 : 22;
@@ -169,9 +182,9 @@ export function createLightingRig(
     sunLight.position.copy(_sunDir).multiplyScalar(sunRadius);
   };
   // Tight contact bias so columns, furniture legs, railings & basalt plinths stay grounded
-  sunLight.shadow.bias = -0.00022;
-  sunLight.shadow.normalBias = 0.018;
-  sunLight.shadow.radius = 2.0;
+  sunLight.shadow.bias = -0.00026;
+  sunLight.shadow.normalBias = 0.02;
+  sunLight.shadow.radius = 1.6;
   applyShadowBounds(false);
   scene.add(sunLight);
 
@@ -184,15 +197,16 @@ export function createLightingRig(
   const hemiLight = new THREE.HemisphereLight(0xd4e6fa, 0x5c5749, 0.52);
   scene.add(hemiLight);
 
-  // Procedural sky environment baking cache (replaces generic indoor RoomEnvironment!)
+  // Procedural sky environment baking cache (reuses one PMREMGenerator to prevent shader stalls)
   let currentEnvTex: THREE.Texture | null = null;
   let lastEnvKey = '';
+  let cachedPmrem: THREE.PMREMGenerator | null = null;
 
   const bakeEnvironment = (renderer: THREE.WebGLRenderer, force = false): THREE.Texture => {
     const key = [
-      Math.round(_sunDir.x * 10),
-      Math.round(_sunDir.y * 10),
-      Math.round(_sunDir.z * 10),
+      Math.round(_sunDir.x * 3),
+      Math.round(_sunDir.y * 4),
+      Math.round(_sunDir.z * 3),
       skyMat.uniforms.uZenith.value.getHex(),
       skyMat.uniforms.uHorizon.value.getHex(),
     ].join(':');
@@ -200,26 +214,27 @@ export function createLightingRig(
       return currentEnvTex;
     }
 
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    pmrem.compileEquirectangularShader();
+    if (!cachedPmrem) {
+      cachedPmrem = new THREE.PMREMGenerator(renderer);
+      cachedPmrem.compileEquirectangularShader();
+    }
     const envScene = new THREE.Scene();
-    const envDome = new THREE.Mesh(new THREE.SphereGeometry(20, 32, 18), skyMat);
+    const envDome = new THREE.Mesh(new THREE.SphereGeometry(20, 24, 14), skyMat);
     envScene.add(envDome);
 
     // Subtle sunlit ground ring so bottom glass & chrome reflections feel grounded
     const gDisk = new THREE.Mesh(
-      new THREE.CircleGeometry(18, 24),
+      new THREE.CircleGeometry(18, 20),
       new THREE.MeshBasicMaterial({ color: skyMat.uniforms.uGround.value })
     );
     gDisk.rotation.x = -Math.PI / 2;
     gDisk.position.y = -2.2;
     envScene.add(gDisk);
 
-    const rt = pmrem.fromScene(envScene, 0.015);
+    const rt = cachedPmrem.fromScene(envScene, 0.015);
     envDome.geometry.dispose();
     gDisk.geometry.dispose();
     (gDisk.material as THREE.Material).dispose();
-    pmrem.dispose();
 
     if (currentEnvTex) currentEnvTex.dispose();
     currentEnvTex = rt.texture;
@@ -233,6 +248,22 @@ export function createLightingRig(
     if (scene.fog instanceof THREE.FogExp2) {
       scene.fog.density = isTower ? 0.0021 : 0.0034;
     }
+  };
+
+  const applyShadowQuality = (size: number, enabled: boolean) => {
+    sunLight.castShadow = enabled;
+    const clamped = Math.max(512, Math.min(2048, size));
+    if (sunLight.shadow.mapSize.x !== clamped || sunLight.shadow.mapSize.y !== clamped) {
+      sunLight.shadow.mapSize.set(clamped, clamped);
+      if (sunLight.shadow.map) {
+        sunLight.shadow.map.dispose();
+        sunLight.shadow.map = null;
+      }
+    }
+  };
+
+  const setCloudOctaves = (octaves: number) => {
+    skyMat.uniforms.uCloudOctaves.value = octaves;
   };
 
   const update: LightingRig['update'] = ({ azimuthDeg, elevationDeg, isNight }) => {
@@ -317,6 +348,10 @@ export function createLightingRig(
 
   const dispose = () => {
     if (currentEnvTex) currentEnvTex.dispose();
+    if (cachedPmrem) {
+      cachedPmrem.dispose();
+      cachedPmrem = null;
+    }
     skyGeo.dispose();
     skyMat.dispose();
     scene.remove(skyDome, sunLight, fillLight, hemiLight);
@@ -330,6 +365,8 @@ export function createLightingRig(
     update,
     bakeEnvironment,
     setTowerScale,
+    applyShadowQuality,
+    setCloudOctaves,
     dispose,
   };
 }
@@ -338,18 +375,37 @@ export function applyInteriorLighting(
   building: BuildingModel,
   materials: ArchitecturalMaterials,
   enabled: boolean,
-  dimmer: number
+  dimmer: number,
+  maxHeroPointLights = 8
 ) {
   const mult = enabled ? THREE.MathUtils.clamp(dimmer, 0, 1.35) : 0;
-  building.interiorPointLights.forEach((pl, i) => {
-    const base = i === 1 || i === 2 ? 22 : 17;
-    pl.intensity = base * mult;
-    pl.visible = mult > 0.01;
-  });
-  building.poolLight.intensity = mult > 0.01 ? 9.5 * mult : 0;
-  building.poolLight.visible = mult > 0.01;
+  // Prioritize hero living/dining/kitchen/primary lights (indices 0,1,2,5,3,4,6,7,8)
+  const priorityOrder = [1, 2, 0, 5, 3, 4, 6, 7, 8];
+  const activeIndices = new Set<number>();
+  if (mult > 0.01 && maxHeroPointLights > 0) {
+    for (const idx of priorityOrder) {
+      if (idx < building.interiorPointLights.length && activeIndices.size < maxHeroPointLights) {
+        activeIndices.add(idx);
+      }
+    }
+    // Also allow any extra lights on blueprint builds up to maxHeroPointLights
+    for (let i = 0; i < building.interiorPointLights.length && activeIndices.size < maxHeroPointLights; i++) {
+      activeIndices.add(i);
+    }
+  }
 
-  materials.emissiveWarm.emissiveIntensity = enabled ? 0.55 + 2.35 * mult : 0.05;
+  building.interiorPointLights.forEach((pl, i) => {
+    const isActive = activeIndices.has(i);
+    const base = i === 1 || i === 2 ? 22 : 17;
+    pl.intensity = isActive ? base * mult : 0;
+    pl.visible = isActive;
+  });
+  const poolActive = mult > 0.01 && maxHeroPointLights >= 2;
+  building.poolLight.intensity = poolActive ? 9.5 * mult : 0;
+  building.poolLight.visible = poolActive;
+
+  // Keep warm emissive lamps glowing richly across every quality tier
+  materials.emissiveWarm.emissiveIntensity = enabled ? 0.65 + 2.45 * mult : 0.06;
   materials.emissiveFire.emissiveIntensity = enabled ? 1.4 + 1.9 * mult : 0.9;
-  materials.emissivePool.emissiveIntensity = enabled ? 0.45 + 1.75 * mult : 0.08;
+  materials.emissivePool.emissiveIntensity = enabled ? 0.55 + 1.85 * mult : 0.08;
 }

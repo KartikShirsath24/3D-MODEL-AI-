@@ -39,6 +39,37 @@ const ai = new GoogleGenAI({
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
 });
 
+function isTransientAiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status = (err as { status?: number })?.status;
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  return /429|500|502|503|504|rate limit|overloaded|fetch failed|ECONNRESET|ETIMEDOUT|socket hang up/i.test(msg);
+}
+
+async function callWithRetry<T>(fn: () => Promise<T>, timeoutMs = 55_000): Promise<T> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('AI request timed out. Please try again.')), timeoutMs);
+      });
+      const out = await Promise.race([fn(), timeoutPromise]);
+      if (timer) clearTimeout(timer);
+      return out;
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      if (attempt === 0 && isTransientAiError(err)) {
+        await new Promise((r) => setTimeout(r, 900));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error('AI service is temporarily unavailable.');
+}
+
 const VALID_STYLES = new Set([
   'modern-pavilion',
   'coastal-villa',
@@ -397,21 +428,23 @@ app.post('/api/generate-plan', smallJsonParser, async (req, res) => {
     }
     if (preferredPool !== null) constraints.push(`hasPool must be ${preferredPool}.`);
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      system_instruction:
-        `You are a Principal Residential Architect and BIM Spatial Engineer creating structurally sound, code-compliant JSON specifications for a high-detail real-time 3D architectural viewer and Blender Cycles engine. Every design automatically receives luxury interior craftsmanship (backlit Calacatta marble TV feature wall, fluted walnut slat panels with LED seams, cove ceiling lighting, floating two-tone media console, stainless steel modern kitchen). Set buildingKind to "tower" and style to "luxury-tower" with towerFloors (8 to 16) whenever the user mentions high-rise, skyscraper, apartment building, tower, condo, or multi-floor residential complex; otherwise use "villa". Prefer glossy "marble" flooring and "ivory-walnut" theme for bright modern luxury requests, and set hasSkylineView=true for urban towers/lofts. ${ARCHITECT_BRAIN_RULES}`,
-      input: `${prompt}${constraints.length ? `\nConstraints: ${constraints.join(' ')}` : ''}`,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: BLUEPRINT_SCHEMA,
-      },
-      generation_config: {
-        thinking_level: 'high',
-      },
-      store: false,
-    });
+    const interaction = await callWithRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          `You are a Principal Residential Architect and BIM Spatial Engineer creating structurally sound, code-compliant JSON specifications for a high-detail real-time 3D architectural viewer and Blender Cycles engine. Every design automatically receives luxury interior craftsmanship (backlit Calacatta marble TV feature wall, fluted walnut slat panels with LED seams, cove ceiling lighting, floating two-tone media console, stainless steel modern kitchen). Set buildingKind to "tower" and style to "luxury-tower" with towerFloors (8 to 16) whenever the user mentions high-rise, skyscraper, apartment building, tower, condo, or multi-floor residential complex; otherwise use "villa". Prefer glossy "marble" flooring and "ivory-walnut" theme for bright modern luxury requests, and set hasSkylineView=true for urban towers/lofts. ${ARCHITECT_BRAIN_RULES}`,
+        input: `${prompt}${constraints.length ? `\nConstraints: ${constraints.join(' ')}` : ''}`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: BLUEPRINT_SCHEMA,
+        },
+        generation_config: {
+          thinking_level: 'medium',
+        },
+        store: false,
+      })
+    );
 
     const jsonText = interaction.output_text?.trim();
     if (!jsonText) {
@@ -634,37 +667,39 @@ app.post('/api/import-cad', cadJsonParser, async (req, res) => {
     if (preferredPool !== null) constraints.push(`hasPool must be ${preferredPool}.`);
     if (notes) constraints.push(`User notes: ${notes}`);
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      system_instruction:
-        `You are a licensed Principal Residential Architect and BIM Engineer auditing and extracting an uploaded CAD diagram, blueprint, or floor plan drawing. Extract the building name (or create a fitting one), accurate story count (1 or 2), realistic footprint dimensions in meters (width 11.6-18.0, depth 8.2-12.0), roof type, tasteful material palette matching the style, features (pool, skylight, solar, balcony), and EVERY clearly visible room label with level 1 or 2 and matching room type. Flag missing scales or ambiguous dimensions rather than inventing impossible layouts. ${ARCHITECT_BRAIN_RULES}`,
-      input: [
-        ext === 'pdf'
-          ? {
-              type: 'document' as const,
-              mime_type: mimeType,
-              data: fileBuf.toString('base64'),
-            }
-          : {
-              type: 'image' as const,
-              mime_type: mimeType,
-              data: fileBuf.toString('base64'),
-            },
-        {
-          type: 'text' as const,
-          text: `Convert this uploaded architectural drawing (${cleanFileName}) into a structured 3D residential building blueprint JSON.${constraints.length ? `\n${constraints.join(' ')}` : ''}`,
+    const interaction = await callWithRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          `You are a licensed Principal Residential Architect and BIM Engineer auditing and extracting an uploaded CAD diagram, blueprint, or floor plan drawing. Extract the building name (or create a fitting one), accurate story count (1 or 2), realistic footprint dimensions in meters (width 11.6-18.0, depth 8.2-12.0), roof type, tasteful material palette matching the style, features (pool, skylight, solar, balcony), and EVERY clearly visible room label with level 1 or 2 and matching room type. Flag missing scales or ambiguous dimensions rather than inventing impossible layouts. ${ARCHITECT_BRAIN_RULES}`,
+        input: [
+          ext === 'pdf'
+            ? {
+                type: 'document' as const,
+                mime_type: mimeType,
+                data: fileBuf.toString('base64'),
+              }
+            : {
+                type: 'image' as const,
+                mime_type: mimeType,
+                data: fileBuf.toString('base64'),
+              },
+          {
+            type: 'text' as const,
+            text: `Convert this uploaded architectural drawing (${cleanFileName}) into a structured 3D residential building blueprint JSON.${constraints.length ? `\n${constraints.join(' ')}` : ''}`,
+          },
+        ],
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: BLUEPRINT_SCHEMA,
         },
-      ],
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: BLUEPRINT_SCHEMA,
-      },
-      generation_config: {
-        thinking_level: 'high',
-      },
-      store: false,
-    });
+        generation_config: {
+          thinking_level: 'medium',
+        },
+        store: false,
+      })
+    );
 
     const jsonText = interaction.output_text?.trim();
     if (!jsonText) {
@@ -860,21 +895,23 @@ app.post('/api/design-for-location', smallJsonParser, async (req, res) => {
     if (preferredPool !== null) constraints.push(`hasPool must be ${preferredPool}.`);
     if (notes) constraints.push(`Client preferences: ${notes}`);
 
-    const bpInteraction = await ai.interactions.create({
-      model: 'gemini-helium',
-      system_instruction:
-        `You are a Pritzker-level Principal Residential Architect and BIM Engineer designing a flagship bespoke residence or high-rise tower tailored specifically to a real-world site. Every interior includes backlit Calacatta marble TV walls, fluted walnut slat panels, recessed cove ceiling lighting, and modern stainless kitchens. Use buildingKind="tower" and style="luxury-tower" with towerFloors (8..16) for dense urban city parcels/apartments, otherwise "villa". Use authentic architectural roof geometry, muted material hex palette, ideal lighting preset, and 6 to 9 well-proportioned rooms. ${ARCHITECT_BRAIN_RULES}`,
-      input: `Site Coordinates: ${lat}, ${lng}\n\nReal-World Site Brief:\n${briefText}${constraints.length ? `\n\nDesign Constraints:\n${constraints.join(' ')}` : ''}`,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: BLUEPRINT_SCHEMA,
-      },
-      generation_config: {
-        thinking_level: 'high',
-      },
-      store: false,
-    });
+    const bpInteraction = await callWithRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          `You are a Pritzker-level Principal Residential Architect and BIM Engineer designing a flagship bespoke residence or high-rise tower tailored specifically to a real-world site. Every interior includes backlit Calacatta marble TV walls, fluted walnut slat panels, recessed cove ceiling lighting, and modern stainless kitchens. Use buildingKind="tower" and style="luxury-tower" with towerFloors (8..16) for dense urban city parcels/apartments, otherwise "villa". Use authentic architectural roof geometry, muted material hex palette, ideal lighting preset, and 6 to 9 well-proportioned rooms. ${ARCHITECT_BRAIN_RULES}`,
+        input: `Site Coordinates: ${lat}, ${lng}\n\nReal-World Site Brief:\n${briefText}${constraints.length ? `\n\nDesign Constraints:\n${constraints.join(' ')}` : ''}`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: BLUEPRINT_SCHEMA,
+        },
+        generation_config: {
+          thinking_level: 'medium',
+        },
+        store: false,
+      })
+    );
 
     const jsonText = bpInteraction.output_text?.trim();
     if (!jsonText) {
@@ -1434,27 +1471,29 @@ app.post('/api/qc-inspect', qcJsonParser, async (req, res) => {
       planAnalysis: blueprint.planAnalysis,
     }).slice(0, 2600);
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      system_instruction:
-        'You are an independent, strict AI Architectural Visualization Quality-Control Engineer inspecting real-time 3D preview captures alongside the source architectural blueprint metadata. Be candid and critical — NEVER claim a model is construction-accurate merely because it looks nice. Check for floating/intersecting geometry, missing openings/columns/railings, flat or tiled materials, unnatural vegetation, lighting/shadow flaws, and missing scale/dimension metadata. Output concrete Blender fix directives (use autoFixAction "apply_scale" or "ground_floating" when relevant).',
-      input: [
-        ...imageBlocks,
-        {
+    const interaction = await callWithRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          'You are an independent, strict AI Architectural Visualization Quality-Control Engineer inspecting real-time 3D preview captures alongside the source architectural blueprint metadata. Be candid and critical — NEVER claim a model is construction-accurate merely because it looks nice. Check for floating/intersecting geometry, missing openings/columns/railings, flat or tiled materials, unnatural vegetation, lighting/shadow flaws, and missing scale/dimension metadata. Output concrete Blender fix directives (use autoFixAction "apply_scale" or "ground_floating" when relevant).',
+        input: [
+          ...imageBlocks,
+          {
+            type: 'text',
+            text: `Inspect these ${imageBlocks.length} viewport capture(s) for "${buildingName}" against the plan specification below and produce a rigorous JSON Quality Control Report.\n\nPlan Specification:\n${planSummary}`,
+          },
+        ],
+        response_format: {
           type: 'text',
-          text: `Inspect these ${imageBlocks.length} viewport capture(s) for "${buildingName}" against the plan specification below and produce a rigorous JSON Quality Control Report.\n\nPlan Specification:\n${planSummary}`,
+          mime_type: 'application/json',
+          schema: QC_REPORT_SCHEMA,
         },
-      ],
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: QC_REPORT_SCHEMA,
-      },
-      generation_config: {
-        thinking_level: 'high',
-      },
-      store: false,
-    });
+        generation_config: {
+          thinking_level: 'medium',
+        },
+        store: false,
+      })
+    );
 
     const jsonText = interaction.output_text?.trim();
     if (!jsonText) {
@@ -1587,9 +1626,17 @@ app.post('/api/architect-agent', express.json({ limit: '6mb' }), async (req, res
   res.flushHeaders?.();
 
   let closed = false;
-  req.on('close', () => {
+  const heartbeat = setInterval(() => {
+    if (!closed) {
+      res.write(': keep-alive\n\n');
+    }
+  }, 10_000);
+
+  const onClose = () => {
     closed = true;
-  });
+    clearInterval(heartbeat);
+  };
+  req.on('close', onClose);
 
   const emit = (evt: { event: string; data: unknown }) => {
     if (closed) return;
@@ -1611,6 +1658,8 @@ app.post('/api/architect-agent', express.json({ limit: '6mb' }), async (req, res
     console.error('[architect-agent error]', message);
     emit({ event: 'error', data: { error: message } });
   } finally {
+    clearInterval(heartbeat);
+    req.off('close', onClose);
     if (!closed) res.end();
   }
 });

@@ -11,6 +11,7 @@ import {
   Maximize2,
   Minimize2,
   Plus,
+  RotateCcw,
   Send,
   Square,
   Trash2,
@@ -208,6 +209,8 @@ export function AtelierAIChat({
   const [openThoughts, setOpenThoughts] = useState<Record<string, boolean>>({});
 
   const abortRef = useRef<AbortController | null>(null);
+  const threadsRef = useRef<AgentConversation[]>(threads);
+  const saveTimerRef = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -215,7 +218,14 @@ export function AtelierAIChat({
   const activeThread = threads.find((t) => t.id === activeId) ?? threads[0];
 
   useEffect(() => {
-    saveThreads(threads);
+    threadsRef.current = threads;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveThreads(threadsRef.current);
+      saveTimerRef.current = null;
+    }, 500);
   }, [threads]);
 
   useEffect(() => {
@@ -227,6 +237,10 @@ export function AtelierAIChat({
 
   useEffect(() => {
     return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveThreads(threadsRef.current);
+      }
       abortRef.current?.abort();
     };
   }, []);
@@ -334,6 +348,11 @@ export function AtelierAIChat({
 
     const controller = new AbortController();
     abortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 90_000);
 
     const patchAssistant = (fn: (m: AgentMessage) => AgentMessage) => {
       updateActiveMessages((msgs) => msgs.map((m) => (m.id === assistantId ? fn(m) : m)));
@@ -401,10 +420,18 @@ export function AtelierAIChat({
       }
     } catch (err: unknown) {
       if ((err as { name?: string })?.name === 'AbortError') {
-        patchAssistant((m) => ({
-          ...m,
-          text: m.text || 'Stopped.',
-        }));
+        if (timedOut) {
+          patchAssistant((m) => ({
+            ...m,
+            text: 'Request timed out. Please try again with a shorter prompt.',
+            error: true,
+          }));
+        } else {
+          patchAssistant((m) => ({
+            ...m,
+            text: m.text || 'Stopped.',
+          }));
+        }
       } else {
         const message =
           err instanceof Error ? err.message : 'Unable to complete the request.';
@@ -415,6 +442,7 @@ export function AtelierAIChat({
         }));
       }
     } finally {
+      window.clearTimeout(timeoutId);
       abortRef.current = null;
       setBusy(false);
       setStatusLabel('');
@@ -638,9 +666,30 @@ export function AtelierAIChat({
 
                   {/* Reply Content */}
                   {msg.error ? (
-                    <div className="flex items-start gap-2 rounded-lg border border-amber-400/35 bg-amber-500/8 px-3 py-2 text-xs text-amber-200">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      <span>{msg.text}</span>
+                    <div className="flex flex-col gap-2 rounded-lg border border-amber-400/35 bg-amber-500/8 px-3 py-2 text-xs text-amber-200">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <span>{msg.text}</span>
+                      </div>
+                      {!busy && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const idx = activeThread.messages.findIndex((x) => x.id === msg.id);
+                            const prevUser = [...activeThread.messages]
+                              .slice(0, idx >= 0 ? idx : activeThread.messages.length)
+                              .reverse()
+                              .find((x) => x.role === 'user');
+                            if (prevUser?.text) {
+                              handleSend(prevUser.text);
+                            }
+                          }}
+                          className="flex w-fit items-center gap-1 rounded-md border border-amber-300/35 bg-amber-500/12 px-2 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/20"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>Retry</span>
+                        </button>
+                      )}
                     </div>
                   ) : msg.text ? (
                     <MarkdownBlock text={msg.text} />

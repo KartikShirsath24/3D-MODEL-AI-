@@ -878,15 +878,53 @@ export async function runArchitectAgent(input: RunArchitectAgentInput): Promise<
   let finalText = '';
   const MAX_ROUNDS = 4;
 
+  const isTransientError = (err: unknown): boolean => {
+    const msg = err instanceof Error ? err.message : String(err);
+    const status = (err as { status?: number })?.status;
+    if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+      return true;
+    }
+    return /429|500|502|503|504|rate limit|overloaded|fetch failed|ECONNRESET|ETIMEDOUT|socket hang up/i.test(msg);
+  };
+
+  const callInteractionWithRetry = async (round: number) => {
+    const thinkingLevel = round === 0 ? 'medium' : 'low';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error('AI request timed out. Please try again.'));
+          }, 45_000);
+        });
+        const res = await Promise.race([
+          ai.interactions.create({
+            model: 'gemini-helium',
+            system_instruction: SYSTEM_INSTRUCTION,
+            input: conversationInput as never,
+            tools: AGENT_TOOLS,
+            generation_config: { thinking_level: thinkingLevel },
+            store: false,
+          }),
+          timeoutPromise,
+        ]);
+        if (timer) clearTimeout(timer);
+        return res;
+      } catch (err) {
+        if (timer) clearTimeout(timer);
+        if (attempt === 0 && isTransientError(err)) {
+          emit({ event: 'status', data: { label: 'Connection hiccup — retrying…' } });
+          await new Promise((r) => setTimeout(r, 900));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error('Unable to reach Atelier AI right now.');
+  };
+
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      system_instruction: SYSTEM_INSTRUCTION,
-      input: conversationInput as never,
-      tools: AGENT_TOOLS,
-      generation_config: { thinking_level: 'high' },
-      store: false,
-    });
+    const interaction = await callInteractionWithRetry(round);
 
     const steps = (interaction.steps ?? []) as unknown[];
     const thought = extractThoughtText(steps);

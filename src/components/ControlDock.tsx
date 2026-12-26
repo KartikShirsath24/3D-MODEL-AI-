@@ -15,6 +15,7 @@ import {
 import {
   LIGHTING_PRESETS,
   VIEW_PRESETS,
+  type CameraMode,
   type LightingPresetId,
   type RoomDefinition,
   type ViewMode,
@@ -149,7 +150,7 @@ export function ControlDock({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => onPatch({ autoRotate: !state.autoRotate, walkMode: false })}
+              onClick={() => onPatch({ autoRotate: !state.autoRotate, walkMode: false, cameraMode: 'orbit' })}
               className={`flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                 state.autoRotate
                   ? 'border-[#d9a460]/60 bg-[#d9a460]/18 text-[#f7d9ab]'
@@ -161,15 +162,23 @@ export function ControlDock({
             </button>
             <button
               type="button"
-              onClick={() => onPatch({ walkMode: !state.walkMode, autoRotate: false, tourPlaying: false })}
+              onClick={() => {
+                const entering = state.cameraMode === 'orbit';
+                onPatch({
+                  cameraMode: entering ? 'first-person' : 'orbit',
+                  walkMode: entering,
+                  autoRotate: false,
+                  tourPlaying: false,
+                });
+              }}
               className={`flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                state.walkMode
+                state.cameraMode !== 'orbit'
                   ? 'border-[#d9a460]/60 bg-[#d9a460]/18 text-[#f7d9ab]'
                   : 'border-white/10 bg-white/4 text-[#cfc9be] hover:text-white'
               }`}
             >
               <Footprints className="h-3.5 w-3.5" />
-              <span>Walk Inside</span>
+              <span>{state.cameraMode === 'orbit' ? 'Walk Inside' : 'Exit Walk'}</span>
             </button>
             <button
               type="button"
@@ -208,11 +217,12 @@ export function ControlDock({
                       onPatch({
                         viewMode: mode,
                         walkMode: false,
+                        cameraMode: 'orbit',
                         tourPlaying: false,
                       })
                     }
                     className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                      state.viewMode === mode && !state.walkMode
+                      state.viewMode === mode && state.cameraMode === 'orbit'
                         ? 'bg-[#d9a460] text-[#14171c]'
                         : 'bg-white/5 text-[#cfc9be] hover:bg-white/10 hover:text-white'
                     }`}
@@ -222,21 +232,53 @@ export function ControlDock({
                 ))}
               </div>
 
-              {state.walkMode && stories === 2 && (
+              {/* 4-Mode Interactive Game Camera Selector */}
+              <div className="flex flex-wrap items-center gap-1 rounded-md bg-white/4 p-0.5">
+                {(
+                  [
+                    ['orbit', 'Orbit'],
+                    ['first-person', '1st-Person'],
+                    ['third-person', '3rd-Person'],
+                    ['free-fly', 'Free-Fly'],
+                  ] as Array<[CameraMode, string]>
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() =>
+                      onPatch({
+                        cameraMode: mode,
+                        walkMode: mode !== 'orbit',
+                        autoRotate: false,
+                        tourPlaying: false,
+                      })
+                    }
+                    className={`whitespace-nowrap shrink-0 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                      state.cameraMode === mode
+                        ? 'bg-[#d9a460]/25 text-[#f7d9ab] ring-1 ring-[#d9a460]/60'
+                        : 'text-[#a3a098] hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {state.cameraMode !== 'orbit' && stories === 2 && (
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() => onWalkLevel(1)}
                     className="whitespace-nowrap shrink-0 rounded-md bg-white/8 px-2.5 py-1 text-[11px] font-medium text-[#f3f1ed] hover:bg-white/15"
                   >
-                    Go to Level 1
+                    Level 1
                   </button>
                   <button
                     type="button"
                     onClick={() => onWalkLevel(2)}
                     className="whitespace-nowrap shrink-0 rounded-md bg-white/8 px-2.5 py-1 text-[11px] font-medium text-[#f3f1ed] hover:bg-white/15"
                   >
-                    Go to Level 2
+                    Level 2
                   </button>
                 </div>
               )}
@@ -438,14 +480,15 @@ export function ControlDock({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/8 pt-2">
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="pr-1 text-[11px] text-[#8d8a82]">Quality:</span>
                 {(
                   [
                     ['auto', 'Auto'],
-                    ['performance', 'Fast'],
-                    ['balanced', 'Balanced'],
+                    ['low', 'Low'],
+                    ['medium', 'Medium'],
                     ['high', 'High'],
+                    ['ultra', 'Ultra'],
                   ] as const
                 ).map(([pref, label]) => (
                   <button
@@ -472,8 +515,21 @@ export function ControlDock({
                       : 'border-white/10 bg-white/4 text-[#b8b4ac] hover:text-white'
                   }`}
                 >
-                  Cinema FX: {state.cinemaFx ? 'On' : 'Off'}
+                  Showroom FX: {state.cinemaFx ? 'On' : 'Off'}
                 </button>
+                {effectiveQualityTier === 'ultra' && (
+                  <button
+                    type="button"
+                    onClick={() => onPatch({ dofEnabled: !state.dofEnabled })}
+                    className={`whitespace-nowrap shrink-0 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      state.dofEnabled
+                        ? 'border-[#d9a460]/70 bg-[#d9a460]/20 text-[#f7d9ab]'
+                        : 'border-white/10 bg-white/4 text-[#b8b4ac] hover:text-white'
+                    }`}
+                  >
+                    DOF: {state.dofEnabled ? 'On' : 'Off'}
+                  </button>
+                )}
                 <span className="text-[11px] text-[#8d8a82]">
                   {state.qualityPreference === 'auto'
                     ? `Auto · ${formatTierLabel(effectiveQualityTier)}`

@@ -54,7 +54,8 @@ export interface ArchitecturalMaterials {
   art2: THREE.MeshStandardMaterial;
   art3: THREE.MeshStandardMaterial;
   contactShadow: THREE.MeshBasicMaterial;
-  applyQualityFinish: (usePhysicalFinish: boolean) => void;
+  applyQualityFinish: (usePhysicalFinish: boolean, aoStrength?: number) => void;
+  swapTextures: (tex: ProceduralTextureSet) => void;
   disposeAll: () => void;
 }
 
@@ -209,17 +210,20 @@ export function createArchitecturalMaterials(
     })
   );
 
-  // Polished Calacatta Gold Marble with crisp clearcoat sky/light reflections
+  // Polished Calacatta Gold Marble with crisp luxury showroom clearcoat reflections
   const marble = reg(
     new THREE.MeshPhysicalMaterial({
       map: tex.marbleColor,
       roughnessMap: tex.marbleRough,
+      aoMap: tex.surfaceAo,
+      aoMapIntensity: 0.48,
       color: 0xffffff,
-      roughness: 1.0,
-      metalness: 0.02,
-      clearcoat: 0.82,
-      clearcoatRoughness: 0.09,
-      envMapIntensity: 1.25,
+      roughness: 0.92,
+      metalness: 0.04,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.06,
+      reflectivity: 1.0,
+      envMapIntensity: 1.48,
     })
   );
 
@@ -228,12 +232,14 @@ export function createArchitecturalMaterials(
     new THREE.MeshStandardMaterial({
       map: tex.tileColor,
       normalMap: tex.tileNormal,
-      normalScale: new THREE.Vector2(0.72, 0.72),
+      normalScale: new THREE.Vector2(0.76, 0.76),
       roughnessMap: tex.tileRough,
-      color: 0xf2f0eb,
-      roughness: 1.0,
-      metalness: 0.02,
-      envMapIntensity: 0.75,
+      aoMap: tex.surfaceAo,
+      aoMapIntensity: 0.42,
+      color: 0xf4f2ed,
+      roughness: 0.96,
+      metalness: 0.03,
+      envMapIntensity: 0.88,
     })
   );
 
@@ -715,13 +721,72 @@ export function createArchitecturalMaterials(
     }
   }
 
-  const applyQualityFinish = (usePhysicalFinish: boolean) => {
+  const aoMats = [plaster, plasterDark, concrete, basaltPlinth, travertine, oakFloor, marble, bathTile];
+  for (const am of [plaster, plasterDark, concrete, basaltPlinth, travertine, oakFloor]) {
+    am.aoMap = tex.surfaceAo;
+    am.aoMapIntensity = 0.45;
+  }
+
+  const applyQualityFinish = (usePhysicalFinish: boolean, aoStrength = 0.5) => {
     for (const [mat, cc] of baseClearcoat.entries()) {
       mat.clearcoat = usePhysicalFinish ? cc : 0;
     }
     for (const [mat, sh] of baseSheen.entries()) {
       mat.sheen = usePhysicalFinish ? sh : 0;
     }
+    for (const am of aoMats) {
+      am.aoMapIntensity = aoStrength;
+    }
+    glass.envMapIntensity = usePhysicalFinish ? 2.35 : 1.35;
+    marble.envMapIntensity = usePhysicalFinish ? 1.5 : 0.85;
+  };
+
+  const swapTextures = (nextTex: ProceduralTextureSet) => {
+    const assign = (mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial, key: keyof ProceduralTextureSet, slot: 'map' | 'normalMap' | 'roughnessMap' | 'aoMap') => {
+      mat[slot] = nextTex[key] as THREE.Texture;
+      mat.needsUpdate = true;
+    };
+    assign(plaster, 'plasterColor', 'map');
+    assign(plaster, 'plasterNormal', 'normalMap');
+    assign(plaster, 'plasterRough', 'roughnessMap');
+    assign(plasterDark, 'plasterColor', 'map');
+    assign(plasterDark, 'plasterNormal', 'normalMap');
+    assign(plasterDark, 'plasterRough', 'roughnessMap');
+    assign(concrete, 'concreteColor', 'map');
+    assign(concrete, 'concreteNormal', 'normalMap');
+    assign(concrete, 'concreteRough', 'roughnessMap');
+    assign(basaltPlinth, 'basaltColor', 'map');
+    assign(basaltPlinth, 'basaltNormal', 'normalMap');
+    assign(basaltPlinth, 'basaltRough', 'roughnessMap');
+    assign(travertine, 'travertineColor', 'map');
+    assign(travertine, 'travertineNormal', 'normalMap');
+    assign(travertine, 'travertineRough', 'roughnessMap');
+    assign(cedar, 'cedarColor', 'map');
+    assign(cedar, 'cedarNormal', 'normalMap');
+    assign(cedar, 'cedarRough', 'roughnessMap');
+    assign(oakFloor, 'oakColor', 'map');
+    assign(oakFloor, 'oakNormal', 'normalMap');
+    assign(oakFloor, 'oakRough', 'roughnessMap');
+    assign(oakFurniture, 'oakColor', 'map');
+    assign(oakFurniture, 'oakNormal', 'normalMap');
+    assign(oakFurniture, 'oakRough', 'roughnessMap');
+    assign(walnut, 'walnutColor', 'map');
+    assign(walnut, 'walnutNormal', 'normalMap');
+    assign(walnut, 'walnutRough', 'roughnessMap');
+    assign(marble, 'marbleColor', 'map');
+    assign(marble, 'marbleRough', 'roughnessMap');
+    assign(bathTile, 'tileColor', 'map');
+    assign(bathTile, 'tileNormal', 'normalMap');
+    assign(bathTile, 'tileRough', 'roughnessMap');
+    assign(grass, 'grassColor', 'map');
+    assign(grass, 'grassNormal', 'normalMap');
+    assign(lawnOuter, 'grassColor', 'map');
+    assign(lawnOuter, 'grassNormal', 'normalMap');
+    for (const am of aoMats) {
+      assign(am, 'surfaceAo', 'aoMap');
+    }
+    contactShadow.map = nextTex.contactShadow;
+    contactShadow.needsUpdate = true;
   };
 
   return {
@@ -778,6 +843,7 @@ export function createArchitecturalMaterials(
     art3,
     contactShadow,
     applyQualityFinish,
+    swapTextures,
     disposeAll: () => {
       list.forEach((m) => m.dispose());
     },

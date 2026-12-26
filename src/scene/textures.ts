@@ -227,23 +227,30 @@ export interface ProceduralTextureSet {
   solarColor: THREE.CanvasTexture;
   solarNormal: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
+  surfaceAo: THREE.CanvasTexture;
   disposeAll: () => void;
 }
 
-const cachedTextureSets = new Map<number, ProceduralTextureSet>();
+const cachedTextureSets = new Map<string, ProceduralTextureSet>();
 
 /**
  * Reuses pre-generated procedural CanvasTextures across Studio mounts so returning
  * from the Home Page does not regenerate millions of FBM noise pixels on the CPU.
+ * Keyed by anisotropy + texture scale tier (0.5 Low / 1.0 Medium / 2.0 High-Ultra).
  */
-export function getCachedProceduralTextures(maxAnisotropy: number): ProceduralTextureSet {
-  const key = Math.max(1, Math.min(8, Math.round(maxAnisotropy)));
+export function getCachedProceduralTextures(
+  maxAnisotropy: number,
+  texScale = 1.0
+): ProceduralTextureSet {
+  const aniso = Math.max(1, Math.min(8, Math.round(maxAnisotropy)));
+  const normScale = texScale <= 0.6 ? 0.5 : texScale >= 1.5 ? 2.0 : 1.0;
+  const key = `${aniso}:${normScale}`;
   const existing = cachedTextureSets.get(key);
   if (existing) {
     existing.waterNormal.offset.set(0, 0);
     return existing;
   }
-  const createdSet = createProceduralTextures(key);
+  const createdSet = createProceduralTextures(aniso, normScale);
   const cachedWrapper: ProceduralTextureSet = {
     ...createdSet,
     disposeAll: () => {
@@ -254,18 +261,25 @@ export function getCachedProceduralTextures(maxAnisotropy: number): ProceduralTe
   return cachedWrapper;
 }
 
-export function createProceduralTextures(maxAnisotropy: number): ProceduralTextureSet {
+export function createProceduralTextures(
+  maxAnisotropy: number,
+  texScale = 1.0
+): ProceduralTextureSet {
   const created: THREE.CanvasTexture[] = [];
   const track = (t: THREE.CanvasTexture) => {
     created.push(t);
     return t;
   };
+  const scaleHero = (base: number) =>
+    Math.min(1024, Math.max(128, Math.round(base * texScale)));
+  const scaleSub = (base: number) =>
+    Math.min(512, Math.max(128, Math.round(base * (texScale >= 1.5 ? 1.5 : texScale))));
 
   // =========================================================================
   // 1. WIDE-PLANK EUROPEAN OAK FLOORING (512px high-detail w/ FBM grain & normal)
   // =========================================================================
   {
-    const S = 512;
+    const S = scaleHero(512);
     const fbmFine = createFBM(8, 4, 11);
     const fbmKnot = createFBM(4, 3, 29);
     const rand = seededRand(101);
@@ -332,7 +346,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   // 2. BOARD-FORMED ARCHITECTURAL CONCRETE (512px w/ formwork, tie-rods, weathering)
   // =========================================================================
   {
-    const S = 512;
+    const S = scaleHero(512);
     const fbmMottle = createFBM(4, 5, 202);
     const fbmGrit = createFBM(16, 3, 219);
     const [colC, colCtx] = makeCanvas(S, S);
@@ -394,7 +408,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   // 3. WARM ROMAN TRAVERTINE / LIMESTONE TERRACE (512px w/ sedimentary veins & pits)
   // =========================================================================
   {
-    const S = 512;
+    const S = scaleHero(512);
     const fbmBand = createFBM(4, 4, 303);
     const fbmPit = createFBM(18, 2, 333);
     const [colC, colCtx] = makeCanvas(S, S);
@@ -450,7 +464,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   // 4. INTERIOR VENETIAN / LIME PLASTER (256px soft organic trowel texture)
   // =========================================================================
   {
-    const S = 256;
+    const S = scaleSub(256);
     const fbmCloud = createFBM(4, 4, 404);
     const fbmGrain = createFBM(24, 2, 421);
     const [colC, colCtx] = makeCanvas(S, S);
@@ -486,7 +500,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   // 5. WESTERN RED CEDAR VERTICAL SLAT CLADDING (512px deep relief normal)
   // =========================================================================
   {
-    const S = 512;
+    const S = scaleSub(512);
     const fbmGrain = createFBM(8, 4, 505);
     const rand = seededRand(515);
     const slats = 16;
@@ -576,7 +590,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   // 7. CALACATTA GOLD MARBLE (512px domain-warped FBM luxury veining)
   // =========================================================================
   {
-    const S = 512;
+    const S = scaleHero(512);
     const fbm1 = createFBM(4, 5, 701);
     const fbm2 = createFBM(6, 4, 719);
     const [colC, colCtx] = makeCanvas(S, S);
@@ -616,7 +630,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   // 8. HONED LIMESTONE BATHROOM PORCELAIN TILE (512px w/ fine speckle & grout)
   // =========================================================================
   {
-    const S = 512;
+    const S = scaleHero(512);
     const fbm = createFBM(6, 3, 809);
     const rand = seededRand(812);
     const [colC, colCtx] = makeCanvas(S, S);
@@ -1123,7 +1137,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
 
   // Honed Dark Basalt Architectural Water-Table Plinth (512px)
   {
-    const S = 512;
+    const S = scaleHero(512);
     const fbm = createFBM(8, 4, 4401);
     const [colC, colCtx] = makeCanvas(S, S);
     const img = colCtx.createImageData(S, S);
@@ -1325,6 +1339,23 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   contactShadow.wrapS = THREE.ClampToEdgeWrapping;
   contactShadow.wrapT = THREE.ClampToEdgeWrapping;
 
+  // Subtle Seamless Micro-AO / Architectural Crevice Map (for plaster/concrete/marble depth)
+  const aoS = 256;
+  const aoFbm = createFBM(6, 3, 9871);
+  const aoData = new Float32Array(aoS * aoS);
+  for (let y = 0; y < aoS; y++) {
+    const v = y / aoS;
+    const edgeV = Math.min(v, 1 - v);
+    const edgeFade = Math.min(1, edgeV / 0.14);
+    for (let x = 0; x < aoS; x++) {
+      const u = x / aoS;
+      const n = aoFbm(u, v);
+      aoData[y * aoS + x] = 0.78 + 0.22 * (0.45 + 0.55 * n) * (0.86 + 0.14 * edgeFade);
+    }
+  }
+  const surfaceAo = track(configureTexture(grayscaleCanvas(aoData, aoS), false, 1, 1, maxAnisotropy));
+  surfaceAo.channel = 0;
+
   return {
     oakColor,
     oakNormal,
@@ -1384,6 +1415,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     solarColor,
     solarNormal,
     contactShadow,
+    surfaceAo,
     disposeAll: () => {
       created.forEach((t) => t.dispose());
     },

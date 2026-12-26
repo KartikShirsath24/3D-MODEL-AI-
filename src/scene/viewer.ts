@@ -5,6 +5,7 @@ import {
   LEVEL2_Y,
   ROOMS,
   VIEW_PRESETS,
+  type CameraMode,
   type RoomDefinition,
   type SiteGroundMode,
   type ViewMode,
@@ -34,6 +35,8 @@ import {
 } from './proceduralFoliage';
 import { buildAtmosphereFX } from './atmosphereFX';
 import { createCinematicPipeline } from './postprocessing';
+import { GameCameraController } from './cameraController';
+import { buildShowroomEnhancements, type ShowroomEnhancementHandle } from './showroomFinish';
 import {
   getGpuRendererString,
   getQualityProfile,
@@ -99,8 +102,6 @@ const _vec3 = new THREE.Vector3();
 const _targetPos = new THREE.Vector3();
 const _targetLook = new THREE.Vector3();
 const _forward = new THREE.Vector3();
-const _right = new THREE.Vector3();
-const _up = new THREE.Vector3(0, 1, 0);
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -138,6 +139,8 @@ export class ArchitecturalViewer {
   private particles: ReturnType<typeof createParticleSimulation>;
   private atmosphereFx: ReturnType<typeof buildAtmosphereFX>;
   private cinematic: ReturnType<typeof createCinematicPipeline> | null = null;
+  private gameCam: GameCameraController;
+  private showroom: ShowroomEnhancementHandle | null = null;
   private animTime = 0;
   private raycaster = new THREE.Raycaster();
   private pointer = new THREE.Vector2();
@@ -203,13 +206,14 @@ export class ArchitecturalViewer {
   private lastLabelsSig = '';
   private floorplanOpen = false;
   private qualityPref: QualityPreference = 'auto';
-  private effectiveTier: QualityTier = 'balanced';
+  private effectiveTier: QualityTier = 'medium';
   private qualityProfile: QualityProfile;
   private gpuRenderer = '';
   private currentDpr = 1;
   private dragActive = false;
   private dragFrameDeltas: number[] = [];
   private restoreDprTimer = 0;
+  private activeTexScale = 1.0;
 
   constructor(
     container: HTMLElement,
@@ -279,12 +283,15 @@ export class ArchitecturalViewer {
     // Build / reuse Procedural Textures, Materials, Architecture, Neighborhood & Lighting
     callbacks.onLoadProgress?.('Preparing materials...');
     this.maxAniso = Math.min(
-      this.qualityProfile.tier === 'performance' ? 2 : 4,
+      this.qualityProfile.tier === 'low' ? 2 : this.qualityProfile.tier === 'ultra' ? 8 : 4,
       this.renderer.capabilities.getMaxAnisotropy()
     );
-    this.textures = getCachedProceduralTextures(this.maxAniso);
+    this.activeTexScale = this.qualityProfile.texScale;
+    this.textures = getCachedProceduralTextures(this.maxAniso, this.activeTexScale);
     this.materials = createArchitecturalMaterials(this.textures, this.isSoftwareGl);
-    this.materials.applyQualityFinish(this.qualityProfile.usePhysicalFinish);
+    this.materials.applyQualityFinish(this.qualityProfile.usePhysicalFinish, this.qualityProfile.aoStrength);
+    this.gameCam = new GameCameraController(this.scene, this.camera);
+    this.gameCam.attach(this.renderer.domElement);
 
     setGlobalVegetationQuality({
       leafDensityScale: this.qualityProfile.foliageDensity,
@@ -332,6 +339,7 @@ export class ArchitecturalViewer {
       this.building.waterMesh,
     ]));
     this.scene.add(this.building.root);
+    this.rebuildShowroomEnhancements();
     if (this.isTower && initialState.viewMode === 'exterior') {
       const hero = this.activeRooms.find((r) => r.id === 'exterior-hero');
       if (hero) {
@@ -351,7 +359,7 @@ export class ArchitecturalViewer {
     this.siteGround = createSiteGroundManager(this.scene);
     this.siteBuildings = createSiteBuildingsManager(this.scene);
     this.siteBuildings.setCastShadows(
-      this.qualityProfile.shadowEnabled && this.effectiveTier !== 'performance'
+      this.qualityProfile.shadowEnabled && this.effectiveTier !== 'low'
     );
     this.lighting = createLightingRig(this.scene, this.isSoftwareGl);
     this.lighting.setTowerScale(this.isTower);
@@ -362,7 +370,7 @@ export class ArchitecturalViewer {
     this.lighting.setCloudOctaves(this.qualityProfile.cloudOctaves);
 
     // Build World Engine (Ridged Multifractal Terrain, Procedural City, Ocean Bay, Dressing Rocks)
-    const isLowTier = this.isSoftwareGl || this.effectiveTier === 'performance';
+    const isLowTier = this.isSoftwareGl || this.effectiveTier === 'low';
     this.worldEngine = buildWorldEngine(this.materials, isLowTier);
     const oceanObj = this.worldEngine.group.getObjectByName('ocean-wave-spectrum');
     this.freezeStaticMatrices(
@@ -421,7 +429,12 @@ export class ArchitecturalViewer {
         height
       );
       this.cinematic.resize(width, height, this.currentDpr);
-      if (this.effectiveTier === 'high' && !initialState.cinemaFx) {
+      this.cinematic.setQualityMode(
+        this.qualityProfile.aaMode,
+        this.qualityProfile.allowDof,
+        this.state.dofEnabled
+      );
+      if (this.qualityProfile.showroomPostFx && !initialState.cinemaFx) {
         this.state.cinemaFx = true;
       }
     }
@@ -432,7 +445,7 @@ export class ArchitecturalViewer {
     // Initial state sync
     this.applySceneState(this.state, true);
 
-    if (!this.isSoftwareGl && this.qualityProfile.tier !== 'performance') {
+    if (!this.isSoftwareGl && this.qualityProfile.tier !== 'low') {
       this.renderer.compile(this.scene, this.camera);
     }
 
@@ -469,17 +482,63 @@ export class ArchitecturalViewer {
   }
 
   private isCinemaActive(): boolean {
-    return !this.isSoftwareGl && this.state.cinemaFx && Boolean(this.cinematic);
+    return (
+      !this.isSoftwareGl &&
+      this.state.cinemaFx &&
+      this.qualityProfile.showroomPostFx &&
+      Boolean(this.cinematic)
+    );
   }
 
   private renderActiveFrame() {
     if (this.isCinemaActive() && this.cinematic) {
       const atm = this.lighting.getAtmosphereState();
       this.cinematic.updateSun(this.camera, atm.sunDir, atm.sunColor, atm.isNight);
+      this.cinematic.setFocusDistance(
+        this.camera.position.distanceTo(this.controls.target)
+      );
       this.cinematic.render();
     } else {
       this.renderer.render(this.scene, this.camera);
     }
+  }
+
+  private rebuildShowroomEnhancements() {
+    if (this.showroom) {
+      this.scene.remove(this.showroom.group);
+      this.showroom.dispose();
+      this.showroom = null;
+    }
+    const fpW = this.currentBlueprint?.footprintWidth ?? 18.4;
+    const fpD = this.currentBlueprint?.footprintDepth ?? 10.6;
+    const activeFloorY = this.isTower ? 0.24 : LEVEL1_Y;
+    const hideForPlan =
+      this.state.viewMode === 'level1' || this.state.viewMode === 'level2';
+    const allowReflector =
+      !this.isSoftwareGl && this.qualityProfile.planarReflections && !hideForPlan;
+
+    this.showroom = buildShowroomEnhancements({
+      building: this.building,
+      materials: this.materials,
+      isTower: this.isTower,
+      footprintWidth: fpW,
+      footprintDepth: fpD,
+      activeFloorY,
+      enableReflectors: allowReflector,
+    });
+    this.showroom.group.position.copy(this.building.root.position);
+    this.showroom.group.rotation.copy(this.building.root.rotation);
+    this.showroom.group.scale.copy(this.building.root.scale);
+    this.scene.add(this.showroom.group);
+
+    this.gameCam.setColliders(this.showroom.colliders, {
+      minX: -48,
+      maxX: 48,
+      minZ: -44,
+      maxZ: 44,
+      minY: 0.5,
+      maxY: this.isTower ? this.towerFloorsCount * 3.4 + 28 : 42,
+    });
   }
 
   private freezeStaticMatrices(root: THREE.Object3D, dynamicRoots: Set<THREE.Object3D>) {
@@ -512,7 +571,18 @@ export class ArchitecturalViewer {
       castTreeShadows: profile.heroTreeShadows,
     });
 
-    this.materials.applyQualityFinish(profile.usePhysicalFinish);
+    if (Math.abs(profile.texScale - this.activeTexScale) > 0.05) {
+      this.activeTexScale = profile.texScale;
+      const nextAniso = Math.min(
+        profile.tier === 'low' ? 2 : profile.tier === 'ultra' ? 8 : 4,
+        this.renderer.capabilities.getMaxAnisotropy()
+      );
+      this.maxAniso = nextAniso;
+      this.textures = getCachedProceduralTextures(nextAniso, profile.texScale);
+      this.materials.swapTextures(this.textures);
+    }
+
+    this.materials.applyQualityFinish(profile.usePhysicalFinish, profile.aoStrength);
     this.renderer.shadowMap.enabled = profile.shadowEnabled;
     this.lighting.applyShadowQuality(profile.shadowMapSize, profile.shadowEnabled);
     this.lighting.setCloudOctaves(profile.cloudOctaves);
@@ -521,7 +591,18 @@ export class ArchitecturalViewer {
       neighborTreeShadows: profile.neighborTreeShadows,
     });
     this.siteBuildings.setCastShadows(
-      profile.shadowEnabled && profile.tier !== 'performance'
+      profile.shadowEnabled && profile.tier !== 'low'
+    );
+    this.cinematic?.setQualityMode(
+      profile.aaMode,
+      profile.allowDof,
+      this.state.dofEnabled
+    );
+    this.showroom?.setReflectorsEnabled(
+      !this.isSoftwareGl &&
+        profile.planarReflections &&
+        this.state.viewMode !== 'level1' &&
+        this.state.viewMode !== 'level2'
     );
 
     // Update hero tree leaf shadow casting live without rebuilding meshes
@@ -559,7 +640,7 @@ export class ArchitecturalViewer {
       !hideForPlan;
     const allowDetailedFx =
       !this.isSoftwareGl &&
-      (this.effectiveTier === 'high' || s.cinemaFx) &&
+      (this.effectiveTier === 'high' || this.effectiveTier === 'ultra' || s.cinemaFx) &&
       !hideForPlan &&
       !useRealGround &&
       !this.isTower;
@@ -570,11 +651,12 @@ export class ArchitecturalViewer {
       s.showNeighborhood && !hideForPlan && !useRealGround && !this.isTower;
     this.lanterns.group.visible =
       !hideForPlan && !useRealGround && !this.isTower;
-    this.particles.setEnabled(
-      allowDetailedFx && !this.isSoftwareGl
-    );
+    this.particles.setEnabled(allowDetailedFx && !this.isSoftwareGl);
     this.atmosphereFx.group.visible = allowDetailedFx;
     this.atmosphereFx.setDetailedFX(allowDetailedFx);
+    this.showroom?.setReflectorsEnabled(
+      !this.isSoftwareGl && this.qualityProfile.planarReflections && !hideForPlan
+    );
   }
 
   public setFloorplanOpen(open: boolean) {
@@ -697,10 +779,32 @@ export class ArchitecturalViewer {
       return;
     }
     this.keysPressed.add(e.code);
-    if (this.state.walkMode && ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyQ', 'KeyE'].includes(e.code)) {
-      if (e.code === 'KeyQ') this.setWalkLevel(1);
-      if (e.code === 'KeyE') this.setWalkLevel(2);
-      this.requestRender();
+    if (this.gameCam.isGameMode()) {
+      if (e.code === 'PageUp') {
+        if (!this.isTower && this.activeStories === 2) this.setWalkLevel(2);
+      } else if (e.code === 'PageDown') {
+        if (!this.isTower) this.setWalkLevel(1);
+      }
+      if (
+        [
+          'KeyW',
+          'KeyA',
+          'KeyS',
+          'KeyD',
+          'KeyQ',
+          'KeyE',
+          'KeyC',
+          'Space',
+          'ArrowUp',
+          'ArrowDown',
+          'ArrowLeft',
+          'ArrowRight',
+          'ShiftLeft',
+          'ShiftRight',
+        ].includes(e.code)
+      ) {
+        this.requestRender();
+      }
     }
   };
 
@@ -710,10 +814,65 @@ export class ArchitecturalViewer {
 
   public setWalkLevel(lvl: 1 | 2) {
     this.walkLevel = lvl;
-    const eyeY = (lvl === 1 ? LEVEL1_Y : LEVEL2_Y) + 1.62;
-    const dy = eyeY - this.camera.position.y;
-    this.camera.position.y = eyeY;
-    this.controls.target.y += dy;
+    const floorY = lvl === 1 ? LEVEL1_Y : LEVEL2_Y;
+    if (this.gameCam.isGameMode()) {
+      this.gameCam.setFloorElevation(floorY);
+    } else {
+      const eyeY = floorY + 1.62;
+      const dy = eyeY - this.camera.position.y;
+      this.camera.position.y = eyeY;
+      this.controls.target.y += dy;
+    }
+    this.requestRender();
+  }
+
+  public setCameraMode(mode: CameraMode) {
+    this.state.cameraMode = mode;
+    this.state.walkMode = mode !== 'orbit';
+    this.cameraTransitioning = false;
+
+    if (mode === 'orbit') {
+      this.gameCam.enterMode('orbit', this.camera.position, this.controls.target, LEVEL1_Y);
+      this.controls.enabled = true;
+      this.controls.update();
+      this.requestRender();
+      return;
+    }
+
+    this.controls.enabled = false;
+    this.controls.autoRotate = false;
+
+    // Pick a crisp, collision-safe spawn point on the active floor
+    let floorY = this.walkLevel === 2 && !this.isTower ? LEVEL2_Y : LEVEL1_Y;
+    const spawnPos = new THREE.Vector3();
+    const lookAt = new THREE.Vector3();
+
+    if (this.isTower) {
+      floorY =
+        this.currentTowerFloor <= 0
+          ? 0.24
+          : 4.6 + (this.currentTowerFloor - 1) * 3.15 + 0.22;
+      if (mode === 'free-fly') {
+        spawnPos.set(16, floorY + 10, 22);
+        lookAt.set(0, floorY + 2, 0);
+      } else if (this.currentTowerFloor <= 0) {
+        // Spawn right inside Ground Reception Lobby facing north atrium desk
+        spawnPos.set(0, floorY, 4.2);
+        lookAt.set(0, floorY + 1.5, -3.0);
+      } else {
+        // Spawn inside central corridor / Flat A foyer on active tower floor
+        spawnPos.set(0, floorY, 2.2);
+        lookAt.set(-5.0, floorY + 1.5, 0.5);
+      }
+    } else if (mode === 'free-fly') {
+      spawnPos.set(this.camera.position.x, Math.max(4.5, this.camera.position.y), this.camera.position.z);
+      lookAt.copy(this.controls.target);
+    } else {
+      spawnPos.set(-1.5, floorY, 3.6);
+      lookAt.set(2.0, floorY + 1.5, 0.0);
+    }
+
+    this.gameCam.enterMode(mode, spawnPos, lookAt, floorY);
     this.requestRender();
   }
 
@@ -722,16 +881,25 @@ export class ArchitecturalViewer {
     this.state = { ...next };
     this.applySceneState(next, false);
 
+    if (prev.dofEnabled !== next.dofEnabled) {
+      this.cinematic?.setQualityMode(
+        this.qualityProfile.aaMode,
+        this.qualityProfile.allowDof,
+        next.dofEnabled
+      );
+    }
+
     const isTowerFlatTarget =
       this.isTower &&
       next.viewMode === 'cutaway' &&
       Boolean(next.activeRoomId && next.activeRoomId.startsWith('flat-'));
 
-    if (prev.viewMode !== next.viewMode && !next.walkMode && !isTowerFlatTarget) {
+    if (prev.cameraMode !== next.cameraMode) {
+      this.setCameraMode(next.cameraMode);
+    } else if (prev.walkMode !== next.walkMode) {
+      this.setCameraMode(next.walkMode ? 'first-person' : 'orbit');
+    } else if (prev.viewMode !== next.viewMode && next.cameraMode === 'orbit' && !isTowerFlatTarget) {
       this.flyToView(next.viewMode);
-    }
-    if (prev.walkMode !== next.walkMode && next.walkMode) {
-      this.enterWalkMode();
     }
     this.requestRender();
   }
@@ -812,6 +980,12 @@ export class ArchitecturalViewer {
       this.building.root.rotation.y = nextRy;
       this.building.root.scale.setScalar(nextSc);
       this.building.root.updateMatrixWorld(true);
+      if (this.showroom) {
+        this.showroom.group.position.set(nextPx, 0, nextPz);
+        this.showroom.group.rotation.y = nextRy;
+        this.showroom.group.scale.setScalar(nextSc);
+        this.showroom.group.updateMatrixWorld(true);
+      }
       this.renderer.shadowMap.needsUpdate = true;
     }
 
@@ -1203,6 +1377,7 @@ export class ArchitecturalViewer {
       this.building.waterMesh,
     ]));
     this.scene.add(this.building.root);
+    this.rebuildShowroomEnhancements();
     this.lastInteriorKey = '';
     this.lastShadowVisKey = '';
     this.applySceneState(this.state, true);
@@ -1210,7 +1385,7 @@ export class ArchitecturalViewer {
       applyBuildStageVisibility(this.building.root, this.activeBuildStage);
     }
     this.renderer.shadowMap.needsUpdate = true;
-    if (!this.isSoftwareGl && this.qualityProfile.tier !== 'performance') {
+    if (!this.isSoftwareGl && this.qualityProfile.tier !== 'low') {
       this.renderer.compile(this.scene, this.camera);
     }
     if (!options?.preserveCamera) {
@@ -1562,44 +1737,17 @@ export class ArchitecturalViewer {
         }
       }
 
-      // 3. First-person WASD walkthrough movement
-      if (this.state.walkMode && this.keysPressed.size > 0) {
-        const speed = 4.2 * Math.max(dt, 0.016);
-        this.camera.getWorldDirection(_forward);
-        _forward.y = 0;
-        _forward.normalize();
-        _right.crossVectors(_forward, _up).normalize();
-        let moved = false;
-        if (this.keysPressed.has('KeyW') || this.keysPressed.has('ArrowUp')) {
-          this.camera.position.addScaledVector(_forward, speed);
-          this.controls.target.addScaledVector(_forward, speed);
-          moved = true;
-        }
-        if (this.keysPressed.has('KeyS') || this.keysPressed.has('ArrowDown')) {
-          this.camera.position.addScaledVector(_forward, -speed);
-          this.controls.target.addScaledVector(_forward, -speed);
-          moved = true;
-        }
-        if (this.keysPressed.has('KeyA') || this.keysPressed.has('ArrowLeft')) {
-          this.camera.position.addScaledVector(_right, -speed);
-          this.controls.target.addScaledVector(_right, -speed);
-          moved = true;
-        }
-        if (this.keysPressed.has('KeyD') || this.keysPressed.has('ArrowRight')) {
-          this.camera.position.addScaledVector(_right, speed);
-          this.controls.target.addScaledVector(_right, speed);
-          moved = true;
-        }
-        if (moved) {
-          this.camera.position.x = THREE.MathUtils.clamp(this.camera.position.x, -42, 42);
-          this.camera.position.z = THREE.MathUtils.clamp(this.camera.position.z, -32, 26);
+      // 3. Game camera modes (First-Person, Third-Person, Free-Fly) with collision sliding
+      if (this.gameCam.isGameMode()) {
+        const gameMoved = this.gameCam.update(dt, this.keysPressed, this.controls.target);
+        if (gameMoved) {
           this.cameraTransitioning = false;
           keepGoing = true;
         }
       }
 
       // 4. Auto-rotate or damping requires continuous tick
-      if (this.controls.autoRotate && !this.isSoftwareGl) {
+      if (this.controls.enabled && this.controls.autoRotate && !this.isSoftwareGl) {
         keepGoing = true;
       }
 
@@ -1643,7 +1791,9 @@ export class ArchitecturalViewer {
       }
 
       const renderStartMs = performance.now();
-      this.controls.update();
+      if (this.controls.enabled) {
+        this.controls.update();
+      }
       this.renderActiveFrame();
       const frameCostMs = performance.now() - renderStartMs;
 
@@ -1800,6 +1950,12 @@ export class ArchitecturalViewer {
     this.controls.removeEventListener('end', this.handleControlEnd);
     this.controls.removeEventListener('change', this.handleControlChange);
     this.controls.dispose();
+    this.gameCam.dispose();
+    if (this.showroom) {
+      this.scene.remove(this.showroom.group);
+      this.showroom.dispose();
+      this.showroom = null;
+    }
 
     this.cinematic?.dispose();
     this.atmosphereFx.dispose();

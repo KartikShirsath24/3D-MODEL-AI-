@@ -138,7 +138,7 @@ export default function App() {
     };
   });
   const [placementToast, setPlacementToast] = useState<string | null>(null);
-  const [effectiveQualityTier, setEffectiveQualityTier] = useState<QualityTier>('balanced');
+  const [effectiveQualityTier, setEffectiveQualityTier] = useState<QualityTier>('medium');
   const [studioLoadingStage, setStudioLoadingStage] = useState<string | null>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [showFloorplan, setShowFloorplan] = useState(false);
@@ -250,7 +250,7 @@ export default function App() {
       const launchState: ViewerState = {
         ...state,
         viewMode: 'exterior',
-        walkMode: false,
+        walkMode: false, cameraMode: 'orbit',
         tourPlaying: false,
         siteGroundMode: launchGroundMode,
         ...(launchPreset
@@ -383,7 +383,7 @@ export default function App() {
       ...prev,
       viewMode: stop.viewMode,
       activeRoomId: stop.roomId,
-      walkMode: false,
+      walkMode: false, cameraMode: 'orbit',
     }));
     viewerRef.current?.flyToRoom(stop.roomId);
 
@@ -562,7 +562,7 @@ export default function App() {
         ...prev,
         activeRoomId: null,
         tourPlaying: false,
-        walkMode: false,
+        walkMode: false, cameraMode: 'orbit',
         autoRotate: false,
         viewMode: 'exterior',
         siteGroundMode: nextGroundMode,
@@ -601,7 +601,7 @@ export default function App() {
       selectedTowerFloor: floorNum,
       activeRoomId: 'floorplate-cutaway',
       tourPlaying: false,
-      walkMode: false,
+      walkMode: false, cameraMode: 'orbit',
     }));
   }, []);
 
@@ -635,7 +635,7 @@ export default function App() {
         viewMode: 'cutaway',
         activeRoomId: flatId,
         tourPlaying: false,
-        walkMode: false,
+        walkMode: false, cameraMode: 'orbit',
       }));
       window.setTimeout(() => {
         viewerRef.current?.flyToTowerFlat(flatId);
@@ -654,7 +654,7 @@ export default function App() {
         ...prev,
         tourPlaying: nextPlaying,
         autoRotate: false,
-        walkMode: false,
+        walkMode: false, cameraMode: 'orbit',
       };
     });
   }, []);
@@ -862,7 +862,7 @@ export default function App() {
         setState((prev) => ({
           ...prev,
           viewMode: action.viewMode,
-          walkMode: false,
+          walkMode: false, cameraMode: 'orbit',
           tourPlaying: false,
         }));
       } else if (action.type === 'set_lighting_preset') {
@@ -921,7 +921,7 @@ export default function App() {
         sitePlacement: placement,
         siteGroundMode: groundMode,
         viewMode: 'exterior',
-        walkMode: false,
+        walkMode: false, cameraMode: 'orbit',
         tourPlaying: false,
       }));
       setPlacementToast(
@@ -1325,7 +1325,7 @@ export default function App() {
                   activeRoomId: 'floorplate-cutaway',
                   viewMode: 'cutaway',
                   tourPlaying: false,
-                  walkMode: false,
+                  walkMode: false, cameraMode: 'orbit',
                 }));
                 window.setTimeout(() => {
                   viewerRef.current?.flyToView('cutaway');
@@ -1347,7 +1347,7 @@ export default function App() {
                   activeRoomId: null,
                   viewMode: 'exterior',
                   tourPlaying: false,
-                  walkMode: false,
+                  walkMode: false, cameraMode: 'orbit',
                 }));
                 viewerRef.current?.flyToView('exterior');
               }}
@@ -1745,13 +1745,17 @@ export default function App() {
         </section>
       )}
 
-      {/* Subtle Walk-Inside helper chip */}
-      {state.walkMode && !dockCollapsed && (
+      {/* Mode-specific game camera helper chip */}
+      {state.cameraMode !== 'orbit' && !dockCollapsed && (
         <div
           className="pointer-events-none fixed top-16 left-1/2 z-10 -translate-x-1/2 rounded-lg border border-white/12 px-3 py-1 text-[11px] text-[#e6e2da]"
           style={{ backgroundColor: 'rgba(17, 20, 25, 0.88)' }}
         >
-          Drag to look · W A S D or Arrows to walk · Q / E to switch levels
+          {state.cameraMode === 'free-fly'
+            ? 'Free-Fly · Drag to look · W A S D move · Q / E descend & lift · Shift boost'
+            : state.cameraMode === 'third-person'
+              ? '3rd-Person · Drag to orbit · W A S D walk · Shift sprint · PageUp/Down floor'
+              : '1st-Person · Drag to look · W A S D walk · Shift sprint · PageUp/Down floor'}
         </div>
       )}
 

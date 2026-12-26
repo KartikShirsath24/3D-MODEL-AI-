@@ -2,6 +2,8 @@ import type { QualityPreference } from '../scene/quality';
 
 export type ViewMode = 'exterior' | 'street' | 'cutaway' | 'level1' | 'level2' | 'top';
 
+export type CameraMode = 'orbit' | 'first-person' | 'third-person' | 'free-fly';
+
 export type SiteGroundMode = 'satellite' | 'streets' | 'studio';
 
 export interface SitePlacement {
@@ -72,6 +74,8 @@ export interface ViewerState {
   interiorTheme: ViewerInteriorTheme;
   qualityPreference: QualityPreference;
   cinemaFx: boolean;
+  dofEnabled: boolean;
+  cameraMode: CameraMode;
   selectedTowerFloor: number | null; // 1..towerFloors for high-rise tour jump
   activeRoomId: string | null;
   tourPlaying: boolean;
@@ -424,7 +428,9 @@ export const DEFAULT_VIEWER_STATE: ViewerState = {
   showContext3D: true,
   interiorTheme: 'ivory-walnut',
   qualityPreference: 'auto',
-  cinemaFx: false,
+  cinemaFx: true,
+  dofEnabled: false,
+  cameraMode: 'orbit',
   selectedTowerFloor: null,
   activeRoomId: null,
   tourPlaying: false,

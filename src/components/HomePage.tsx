@@ -107,14 +107,14 @@ const FEATURED_PROJECTS: Array<{
   image: string;
 }> = [
   {
-    id: 'courtyard',
-    title: 'Courtyard Pavilion',
-    meta: '2 Levels · 312 m² · Limestone & Cedar',
+    id: 'crestview',
+    title: 'Crestview 10F Tower',
+    meta: '10 Floors · 2 × 3 BHK / Floor · White Minimalist',
     description:
-      'Explore the flagship courtyard residence with double-height foyer glazing, floating oak staircase, interior cutaway mode, and full sun controls.',
-    cta: 'Open Residence',
+      'Explore the default 10-story minimalist tower with dark aluminum frames, Ground Floor Lobby, Gym, and Lounge, plus mirrored zero-overlap 3 BHK flats on every floor.',
+    cta: 'Open 10F Tower',
     intent: 'studio',
-    image: interiorLivingImg,
+    image: towerFacadeImg,
   },
   {
     id: 'empire',
@@ -122,9 +122,9 @@ const FEATURED_PROJECTS: Array<{
     meta: '14 Floors · Structural Grid Tower',
     description:
       'Switch levels interactively from F1 to F14, inspect individual 2BHK and 3BHK floor plates, and orbit the landscaped podium facade.',
-    cta: 'Explore Tower',
+    cta: 'Explore 14F Tower',
     intent: 'empire-tower',
-    image: towerFacadeImg,
+    image: interiorLivingImg,
   },
   {
     id: 'cutaway',
@@ -196,7 +196,7 @@ export function HomePage({ onEnterStudio, savedCount }: HomePageProps) {
         <ArchitecturalImage
           src={heroVillaImg}
           alt="Modern two-story limestone and cedar courtyard pavilion reflected in a calm pool at golden hour"
-          fallbackTitle="Courtyard Pavilion — Architectural Visualization"
+          fallbackTitle="Crestview 10F — 10-Story Dual 3 BHK Architecture"
           priority
           className="absolute inset-0 h-full w-full object-cover object-center"
         />

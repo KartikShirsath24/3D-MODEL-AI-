@@ -446,8 +446,8 @@ export function StudioPipelineModal({
     setBlenderStatus(null);
     try {
       const scriptFile = viewer.exportNativeTowerBlenderScript({
-        buildingName: isTower ? buildingName : 'Atelier Empire',
-        towerFloors: isTower ? towerFloors : 14,
+        buildingName: isTower ? buildingName : 'Crestview 10F',
+        towerFloors: isTower ? towerFloors : 10,
         animateTurntable,
       });
       setBlenderStatus(

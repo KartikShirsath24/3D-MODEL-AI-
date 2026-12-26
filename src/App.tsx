@@ -36,6 +36,7 @@ import {
   type SceneVerificationIssue,
   type SceneVerificationReport,
 } from './data/blueprintTypes';
+import { CRESTVIEW_TOWER_PRESET } from './data/crestviewTowerPreset';
 import { EMPIRE_TOWER_PRESET } from './data/empireTowerPreset';
 import {
   ArchitecturalViewer,
@@ -92,10 +93,10 @@ function loadSavedPlacement(): SitePlacement | null {
 }
 
 const FLAGSHIP_META = {
-  name: 'Courtyard Pavilion',
-  totalAreaSqm: 312,
-  level1Area: 123,
-  level2Area: 108,
+  name: 'Crestview 10F',
+  totalAreaSqm: 4343,
+  level1Area: 423,
+  level2Area: 392,
   stories: 2 as 1 | 2,
 };
 
@@ -168,16 +169,16 @@ export default function App() {
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
   const [generatorTab, setGeneratorTab] = useState<GeneratorModalTab>('generate');
   const [currentBlueprint, setCurrentBlueprint] =
-    useState<ArchitecturalBlueprint | null>(null);
+    useState<ArchitecturalBlueprint | null>(CRESTVIEW_TOWER_PRESET);
   const [savedBlueprints, setSavedBlueprints] = useState<ArchitecturalBlueprint[]>(
     () => loadSavedBlueprints()
   );
   const [activeRooms, setActiveRooms] = useState<RoomDefinition[]>(ROOMS);
   const [homeMeta, setHomeMeta] = useState(FLAGSHIP_META);
   const [towerMeta, setTowerMeta] = useState({
-    isTower: false,
-    towerFloors: 1,
-    activeTowerFloor: 1,
+    isTower: true,
+    towerFloors: 10,
+    activeTowerFloor: 10,
   });
   const [labels, setLabels] = useState<ProjectedLabel[]>([]);
   const [orbitAngleDeg, setOrbitAngleDeg] = useState(42);
@@ -232,7 +233,10 @@ export default function App() {
 
       const intent = pendingLaunchRef.current;
       pendingLaunchRef.current = null;
-      const launchBp = intent === 'empire-tower' ? EMPIRE_TOWER_PRESET : currentBlueprint;
+      const launchBp =
+        intent === 'empire-tower'
+          ? EMPIRE_TOWER_PRESET
+          : (currentBlueprint ?? CRESTVIEW_TOWER_PRESET);
       const launchGroundMode: SiteGroundMode =
         intent === 'empire-tower'
           ? 'studio'
@@ -602,7 +606,30 @@ export default function App() {
   }, []);
 
   const handleSelectTowerFlat = useCallback(
-    (flatId: 'flat-a' | 'flat-b' | 'flat-c' | 'flat-d') => {
+    (
+      flatId:
+        | 'flat-a'
+        | 'flat-b'
+        | 'flat-c'
+        | 'flat-d'
+        | 'ground-lobby'
+        | 'ground-gym'
+        | 'ground-lounge'
+    ) => {
+      const isDual = currentBlueprint?.buildingKind === 'dual-3bhk-tower';
+      if (flatId.startsWith('ground-') && towerMeta.activeTowerFloor !== 0) {
+        const updatedRooms = viewerRef.current?.flyToTowerFloor(0, false);
+        if (updatedRooms) setActiveRooms(updatedRooms);
+        setTowerMeta((prev) => ({ ...prev, activeTowerFloor: 0 }));
+      } else if (
+        isDual &&
+        (flatId === 'flat-a' || flatId === 'flat-b') &&
+        towerMeta.activeTowerFloor === 0
+      ) {
+        const updatedRooms = viewerRef.current?.flyToTowerFloor(1, false);
+        if (updatedRooms) setActiveRooms(updatedRooms);
+        setTowerMeta((prev) => ({ ...prev, activeTowerFloor: 1 }));
+      }
       setState((prev) => ({
         ...prev,
         viewMode: 'cutaway',
@@ -612,9 +639,9 @@ export default function App() {
       }));
       window.setTimeout(() => {
         viewerRef.current?.flyToTowerFlat(flatId);
-      }, 16);
+      }, 24);
     },
-    []
+    [currentBlueprint?.buildingKind, towerMeta.activeTowerFloor]
   );
 
   const handleToggleTour = useCallback(() => {
@@ -1070,11 +1097,23 @@ export default function App() {
             </div>
             <button
               type="button"
+              onClick={() => applyBlueprint(CRESTVIEW_TOWER_PRESET, false)}
+              className={`flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                currentBlueprint?.id === CRESTVIEW_TOWER_PRESET.id
+                  ? 'border-[#d9a460] bg-[#d9a460] text-[#14171c]'
+                  : 'border-[#d9a460]/45 bg-[#111419]/88 text-[#f7d9ab] hover:border-[#d9a460]'
+              }`}
+            >
+              <Building2 className="h-3 w-3" />
+              <span>Crestview 10F</span>
+            </button>
+            <button
+              type="button"
               onClick={() => applyBlueprint(EMPIRE_TOWER_PRESET, false)}
               className={`flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
                 towerMeta.isTower && currentBlueprint?.id === EMPIRE_TOWER_PRESET.id
                   ? 'border-[#d9a460] bg-[#d9a460] text-[#14171c]'
-                  : 'border-[#d9a460]/45 bg-[#111419]/88 text-[#f7d9ab] hover:border-[#d9a460]'
+                  : 'border-white/20 bg-[#111419]/88 text-[#d4cfc6] hover:border-[#d9a460] hover:text-white'
               }`}
             >
               <Building2 className="h-3 w-3" />
@@ -1185,20 +1224,41 @@ export default function App() {
                   );
                 }
               )}
+              {currentBlueprint?.buildingKind === 'dual-3bhk-tower' && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectTowerFloor(0)}
+                  className={`col-span-2 rounded-md px-1.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    towerMeta.activeTowerFloor === 0
+                      ? 'bg-[#d9a460] text-[#14171c]'
+                      : 'bg-white/5 text-[#d4cfc6] hover:bg-white/12 hover:text-white'
+                  }`}
+                >
+                  G · Amenities
+                </button>
+              )}
             </div>
           </div>
 
           <div className="flex flex-col gap-1 border-t border-white/10 pt-2">
             <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#d9a460]">
-              Choose your flat
+              {currentBlueprint?.buildingKind === 'dual-3bhk-tower'
+                ? '3 BHK Flats'
+                : 'Choose your flat'}
             </div>
             <div className="grid grid-cols-2 gap-1">
-              {([
-                { id: 'flat-a', label: 'Flat A', tag: '3BHK' },
-                { id: 'flat-b', label: 'Flat B', tag: '2BHK' },
-                { id: 'flat-c', label: 'Flat C', tag: '2BHK' },
-                { id: 'flat-d', label: 'Flat D', tag: '3BHK' },
-              ] as const).map((flat) => {
+              {(currentBlueprint?.buildingKind === 'dual-3bhk-tower'
+                ? ([
+                    { id: 'flat-a', label: 'Flat A', tag: '3BHK W' },
+                    { id: 'flat-b', label: 'Flat B', tag: '3BHK E' },
+                  ] as const)
+                : ([
+                    { id: 'flat-a', label: 'Flat A', tag: '3BHK' },
+                    { id: 'flat-b', label: 'Flat B', tag: '2BHK' },
+                    { id: 'flat-c', label: 'Flat C', tag: '2BHK' },
+                    { id: 'flat-d', label: 'Flat D', tag: '3BHK' },
+                  ] as const)
+              ).map((flat) => {
                 const active = state.activeRoomId === flat.id;
                 return (
                   <button
@@ -1224,6 +1284,37 @@ export default function App() {
               })}
             </div>
           </div>
+
+          {currentBlueprint?.buildingKind === 'dual-3bhk-tower' && (
+            <div className="flex flex-col gap-1 border-t border-white/10 pt-2">
+              <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#d9a460]">
+                Ground Floor
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {([
+                  { id: 'ground-lobby', label: 'Lobby' },
+                  { id: 'ground-gym', label: 'Gym' },
+                  { id: 'ground-lounge', label: 'Lounge' },
+                ] as const).map((am) => {
+                  const active = state.activeRoomId === am.id;
+                  return (
+                    <button
+                      key={am.id}
+                      type="button"
+                      onClick={() => handleSelectTowerFlat(am.id)}
+                      className={`rounded-md py-1 text-[9.5px] font-medium whitespace-nowrap transition-colors ${
+                        active
+                          ? 'bg-[#d9a460] text-[#14171c]'
+                          : 'bg-white/5 text-[#d4cfc6] hover:bg-white/12 hover:text-white'
+                      }`}
+                    >
+                      {am.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-col gap-1 border-t border-white/10 pt-2">
             <button
@@ -1742,8 +1833,8 @@ export default function App() {
               : null
           }
           buildingName={homeMeta.name}
-          footprintWidthM={currentBlueprint?.footprintWidth ?? 14.5}
-          footprintDepthM={currentBlueprint?.footprintDepth ?? 9.6}
+          footprintWidthM={currentBlueprint?.footprintWidth ?? 26.8}
+          footprintDepthM={currentBlueprint?.footprintDepth ?? 15.8}
           onClose={() => setShowSiteMap(false)}
           onPlaceHouse={handlePlaceHouse}
           onClearPlacement={handleClearPlacement}

@@ -8,7 +8,7 @@ export type BuildingStyle =
   | 'urban-loft'
   | 'luxury-tower';
 
-export type BuildingKind = 'villa' | 'tower';
+export type BuildingKind = 'villa' | 'tower' | 'dual-3bhk-tower';
 
 export type InteriorThemeId = 'ivory-walnut' | 'warm-oak' | 'dark-obsidian';
 

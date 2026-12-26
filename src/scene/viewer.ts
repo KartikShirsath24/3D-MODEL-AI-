@@ -332,6 +332,14 @@ export class ArchitecturalViewer {
       this.building.waterMesh,
     ]));
     this.scene.add(this.building.root);
+    if (this.isTower && initialState.viewMode === 'exterior') {
+      const hero = this.activeRooms.find((r) => r.id === 'exterior-hero');
+      if (hero) {
+        this.camera.position.set(...hero.cameraPos);
+        this.controls.target.set(...hero.cameraTarget);
+        this.controls.update();
+      }
+    }
 
     callbacks.onLoadProgress?.('Setting up environment...');
     this.neighborhood = buildNeighborhood(this.materials, {
@@ -820,8 +828,8 @@ export class ArchitecturalViewer {
     }
 
     this.syncSiteGround(useRealGround, s.siteGroundMode);
-    const halfW = ((this.currentBlueprint?.footprintWidth ?? 14.5) * nextSc) / 2;
-    const halfD = ((this.currentBlueprint?.footprintDepth ?? 9.6) * nextSc) / 2;
+    const halfW = ((this.currentBlueprint?.footprintWidth ?? 26.8) * nextSc) / 2;
+    const halfD = ((this.currentBlueprint?.footprintDepth ?? 15.8) * nextSc) / 2;
     this.siteBuildings.setHeroExclusion(
       nextPx,
       nextPz,
@@ -881,8 +889,11 @@ export class ArchitecturalViewer {
     const tz = p ? p.offsetZM : 0;
     const sc = p ? Math.max(0.5, Math.min(2.0, p.scale)) : 1;
     if (topDown) {
-      _targetPos.set(tx, 58 * sc + 16, tz + 0.1);
+      _targetPos.set(tx, (this.isTower ? 86 : 58) * sc + 16, tz + 0.1);
       _targetLook.set(tx, 0.5, tz);
+    } else if (this.isTower) {
+      _targetPos.set(tx + 34 * sc, 26 * sc + 8, tz + 42 * sc);
+      _targetLook.set(tx, 14 * sc, tz);
     } else {
       _targetPos.set(tx + 24 * sc, 18 * sc + 6, tz + 28 * sc);
       _targetLook.set(tx, 2.2 * sc, tz);
@@ -1055,7 +1066,8 @@ export class ArchitecturalViewer {
 
   public flyToTowerFloor(floorNum: number, openSlice = true): RoomDefinition[] | null {
     if (!this.currentBlueprint || !this.isTower) return null;
-    const clamped = Math.max(1, Math.min(this.towerFloorsCount, Math.round(floorNum)));
+    const minFloor = this.currentBlueprint.buildingKind === 'dual-3bhk-tower' ? 0 : 1;
+    const clamped = Math.max(minFloor, Math.min(this.towerFloorsCount, Math.round(floorNum)));
     this.currentTowerFloor = clamped;
     this.state.selectedTowerFloor = clamped;
     const res = this.loadBlueprint(this.currentBlueprint, this.state.siteGroundMode, {
@@ -1077,7 +1089,16 @@ export class ArchitecturalViewer {
     return res.rooms;
   }
 
-  public flyToTowerFlat(flatId: 'flat-a' | 'flat-b' | 'flat-c' | 'flat-d') {
+  public flyToTowerFlat(
+    flatId:
+      | 'flat-a'
+      | 'flat-b'
+      | 'flat-c'
+      | 'flat-d'
+      | 'ground-lobby'
+      | 'ground-gym'
+      | 'ground-lounge'
+  ) {
     if (!this.isTower) return;
     this.state.viewMode = 'cutaway';
     this.building.roofGroup.visible = false;

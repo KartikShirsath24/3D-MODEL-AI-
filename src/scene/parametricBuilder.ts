@@ -16,6 +16,7 @@ import type {
 import { solveCanonicalBuilding } from './canonicalSolver';
 import { verifyAndRepairScene } from './sceneVerifier';
 import { computeVillaStairPlan, runArchitectBrain } from './architectBrain';
+import { buildDual3BhkTower } from './dual3BhkTower';
 import {
   createArchitecturalTree,
   createBedSuite,
@@ -1477,6 +1478,10 @@ export function buildFromBlueprint(
   m: ArchitecturalMaterials,
   options?: BuildBlueprintOptions
 ): GeneratedBuildingResult {
+  if (rawBp.buildingKind === 'dual-3bhk-tower') {
+    return buildDual3BhkTower(rawBp, m, options);
+  }
+
   // Run the Canonical Architectural AI Brain solver on EVERY generated,
   // imported, or custom blueprint so walls, openings, stairs, rooms & columns
   // are derived from one unified, conflict-free coordinate spec.

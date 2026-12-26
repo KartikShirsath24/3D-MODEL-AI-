@@ -577,41 +577,7 @@ export function buildNeighborhood(
     group.add(sh);
   }
 
-  // =========================================================================
-  // 4. DISTANT ROLLING LANDSCAPED HILLS (Natural Green Horizon Enclosure)
-  // =========================================================================
-  const hillMat1 = new THREE.MeshStandardMaterial({
-    color: 0x566c44,
-    roughness: 0.98,
-    metalness: 0.0,
-    envMapIntensity: 0.25,
-  });
-  const hillMat2 = new THREE.MeshStandardMaterial({
-    color: 0x4b603e,
-    roughness: 0.98,
-    metalness: 0.0,
-    envMapIntensity: 0.2,
-  });
-  const hillSpecs: Array<[number, number, number, number, number, boolean]> = [
-    [-55, -82, 46, 15, 28, true],
-    [12, -92, 56, 19, 32, false],
-    [68, -76, 44, 14, 26, true],
-    [-88, -12, 36, 13, 46, false],
-    [88, 6, 38, 12, 48, true],
-    [-46, 78, 48, 14, 30, false],
-    [22, 86, 54, 16, 34, true],
-    [76, 68, 42, 13, 28, false],
-  ];
-  for (const [hx, hz, rx, ry, rz, alt] of hillSpecs) {
-    const hill = new THREE.Mesh(
-      new THREE.SphereGeometry(1, 20, 12),
-      alt ? hillMat1 : hillMat2
-    );
-    hill.scale.set(rx, ry, rz);
-    hill.position.set(hx, -ry * 0.28, hz);
-    hill.receiveShadow = true;
-    group.add(hill);
-  }
+  // Distant terrain ridges, procedural city, and coastal ocean are provided by worldEngine.ts
 
   const setNightGlow = (enabled: boolean, dimmer: number) => {
     lastNightEnabled = enabled;
@@ -648,8 +614,6 @@ export function buildNeighborhood(
     drivewayMat.dispose();
     emissiveStreetLamp.dispose();
     emissiveWindows.forEach((w) => w.dispose());
-    hillMat1.dispose();
-    hillMat2.dispose();
   };
 
   return {

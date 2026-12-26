@@ -19,6 +19,15 @@ export interface LightingRig {
   setTowerScale: (isTower: boolean) => void;
   applyShadowQuality: (size: number, enabled: boolean) => void;
   setCloudOctaves: (octaves: number) => void;
+  setTime: (timeSec: number) => void;
+  getAtmosphereState: () => {
+    sunDir: THREE.Vector3;
+    sunColor: THREE.Color;
+    skyHorizon: THREE.Color;
+    skyZenith: THREE.Color;
+    isNight: boolean;
+    isGoldenOrNight: boolean;
+  };
   dispose: () => void;
 }
 
@@ -60,6 +69,7 @@ const SKY_FRAG = `
   uniform float uSunGlow;
   uniform float uCloudStrength;
   uniform float uCloudOctaves;
+  uniform float uTime;
   varying vec3 vWorldPos;
 
   float hash21(vec2 p) {
@@ -109,22 +119,52 @@ const SKY_FRAG = `
     float haze = pow(1.0 - h, 4.5);
     col = mix(col, mix(uHorizon, uSunColor, 0.22 * uSunGlow), haze * 0.42);
 
-    // Realistic sunlit cirrus / alto-cumulus clouds reflected sharply in glass & pool
+    // Volumetric layered cumulus / cirrus clouds with Mie silver-lining & self-shadowing
     if (uCloudOctaves > 0.5 && uCloudStrength > 0.01 && dir.y > 0.03) {
-      vec2 uv = dir.xz / (dir.y + 0.22) * 0.85 + vec2(0.42, -0.18);
-      float cloud;
-      if (uCloudOctaves >= 3.5) {
-        float c1 = fbm(uv * 1.45);
-        float c2 = fbm(uv * 3.1 + vec2(2.3, -1.7));
-        cloud = smoothstep(0.48, 0.82, c1 * 0.72 + c2 * 0.28);
-      } else {
-        cloud = smoothstep(0.46, 0.82, fbm2(uv * 1.55));
-      }
+      vec3 normSun = normalize(uSunDir);
+      float sunAmtC = max(dot(dir, normSun), 0.0);
+      vec2 wind = vec2(uTime * 0.008, -uTime * 0.004);
+      vec2 uv = dir.xz / (dir.y + 0.20) * 0.88 + vec2(0.42, -0.18) + wind;
       float horizonFade = smoothstep(0.03, 0.26, dir.y);
-      float sunAmtC = max(dot(dir, normalize(uSunDir)), 0.0);
-      vec3 cloudBase = mix(uHorizon, vec3(0.98, 0.98, 1.0), 0.72);
-      vec3 cloudLit = mix(cloudBase, uSunColor * 1.08, pow(sunAmtC, 4.0) * 0.45 * uSunGlow);
-      col = mix(col, cloudLit, cloud * horizonFade * uCloudStrength);
+
+      if (uCloudOctaves >= 3.5) {
+        // Multi-layer volumetric ray-marched cloud deck (Beer-powder + directional shadow sample)
+        vec2 sunStep = normSun.xz * 0.055;
+        float accum = 0.0;
+        float transmittance = 1.0;
+        vec3 cloudAccum = vec3(0.0);
+        vec3 baseShadow = mix(uHorizon, uZenith, 0.35) * 0.62;
+        vec3 baseLit = mix(vec3(0.98, 0.98, 1.0), uSunColor * 1.18, 0.42 * uSunGlow);
+        float miePhase = 0.55 + pow(sunAmtC, 6.0) * 0.85 * uSunGlow;
+
+        for (int i = 0; i < 4; i++) {
+          float layer = float(i);
+          float hScale = 1.0 + layer * 0.24;
+          vec2 p = uv * hScale + vec2(layer * 0.73, -layer * 0.41);
+          float d1 = fbm(p * 1.38);
+          float d2 = fbm(p * 2.95 + vec2(2.3, -1.7));
+          float density = smoothstep(0.44, 0.84, d1 * 0.72 + d2 * 0.28) * (1.0 - layer * 0.14);
+          if (density > 0.005) {
+            // Directional light march toward sun for volumetric self-shadowing
+            float shadowDens = fbm((p + sunStep) * 1.38);
+            float lightEnergy = exp(-max(0.0, shadowDens - 0.38) * 2.4) * (1.0 - exp(-density * 3.0));
+            vec3 cCol = mix(baseShadow, baseLit * miePhase, clamp(lightEnergy * 1.35 + layer * 0.16, 0.0, 1.0));
+            float stepAlpha = density * 0.42;
+            cloudAccum += cCol * stepAlpha * transmittance;
+            transmittance *= (1.0 - stepAlpha);
+            accum += stepAlpha;
+            if (transmittance < 0.06) break;
+          }
+        }
+        float alpha = clamp((1.0 - transmittance) * horizonFade * uCloudStrength * 1.15, 0.0, 1.0);
+        vec3 finalCloud = accum > 0.001 ? cloudAccum / max(1.0 - transmittance, 0.001) : baseLit;
+        col = mix(col, finalCloud, alpha);
+      } else {
+        float cloud = smoothstep(0.46, 0.82, fbm2(uv * 1.55));
+        vec3 cloudBase = mix(uHorizon, vec3(0.98, 0.98, 1.0), 0.72);
+        vec3 cloudLit = mix(cloudBase, uSunColor * 1.08, pow(sunAmtC, 4.0) * 0.45 * uSunGlow);
+        col = mix(col, cloudLit, cloud * horizonFade * uCloudStrength);
+      }
     }
 
     // Mie forward scatter halo + tight solar disc
@@ -154,6 +194,7 @@ export function createLightingRig(
       uSunGlow: { value: 0.72 },
       uCloudStrength: { value: 0.56 },
       uCloudOctaves: { value: isSoftwareGl ? 0.0 : 2.0 },
+      uTime: { value: 0.0 },
     },
     vertexShader: SKY_VERT,
     fragmentShader: SKY_FRAG,
@@ -184,7 +225,7 @@ export function createLightingRig(
   // Tight contact bias so columns, furniture legs, railings & basalt plinths stay grounded
   sunLight.shadow.bias = -0.00026;
   sunLight.shadow.normalBias = 0.02;
-  sunLight.shadow.radius = 1.6;
+  sunLight.shadow.radius = 2.6;
   applyShadowBounds(false);
   scene.add(sunLight);
 
@@ -266,7 +307,25 @@ export function createLightingRig(
     skyMat.uniforms.uCloudOctaves.value = octaves;
   };
 
+  let lastIsNight = false;
+  let lastIsGoldenOrNight = false;
+
+  const setTime = (timeSec: number) => {
+    skyMat.uniforms.uTime.value = timeSec;
+  };
+
+  const getAtmosphereState = () => ({
+    sunDir: _sunDir,
+    sunColor: _sunCol,
+    skyHorizon: _horizon,
+    skyZenith: _zenith,
+    isNight: lastIsNight,
+    isGoldenOrNight: lastIsGoldenOrNight,
+  });
+
   const update: LightingRig['update'] = ({ azimuthDeg, elevationDeg, isNight }) => {
+    lastIsNight = isNight;
+    lastIsGoldenOrNight = isNight || elevationDeg < 26;
     const az = THREE.MathUtils.degToRad(azimuthDeg);
     const el = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(elevationDeg, 4, 86));
 
@@ -367,6 +426,8 @@ export function createLightingRig(
     setTowerScale,
     applyShadowQuality,
     setCloudOctaves,
+    setTime,
+    getAtmosphereState,
     dispose,
   };
 }

@@ -462,11 +462,24 @@ export function ControlDock({
                   </button>
                 ))}
               </div>
-              <span className="text-[11px] text-[#8d8a82]">
-                {state.qualityPreference === 'auto'
-                  ? `Auto · ${formatTierLabel(effectiveQualityTier)}`
-                  : formatTierLabel(effectiveQualityTier)}
-              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onPatch({ cinemaFx: !state.cinemaFx })}
+                  className={`whitespace-nowrap shrink-0 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    state.cinemaFx
+                      ? 'border-[#d9a460]/70 bg-[#d9a460]/20 text-[#f7d9ab]'
+                      : 'border-white/10 bg-white/4 text-[#b8b4ac] hover:text-white'
+                  }`}
+                >
+                  Cinema FX: {state.cinemaFx ? 'On' : 'Off'}
+                </button>
+                <span className="text-[11px] text-[#8d8a82]">
+                  {state.qualityPreference === 'auto'
+                    ? `Auto · ${formatTierLabel(effectiveQualityTier)}`
+                    : formatTierLabel(effectiveQualityTier)}
+                </span>
+              </div>
             </div>
           </div>
         )}

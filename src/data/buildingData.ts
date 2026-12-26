@@ -59,6 +59,7 @@ export interface ViewerState {
   siteGroundMode: SiteGroundMode;
   interiorTheme: ViewerInteriorTheme;
   qualityPreference: QualityPreference;
+  cinemaFx: boolean;
   selectedTowerFloor: number | null; // 1..towerFloors for high-rise tour jump
   activeRoomId: string | null;
   tourPlaying: boolean;
@@ -409,6 +410,7 @@ export const DEFAULT_VIEWER_STATE: ViewerState = {
   siteGroundMode: 'studio',
   interiorTheme: 'ivory-walnut',
   qualityPreference: 'auto',
+  cinemaFx: false,
   selectedTowerFloor: null,
   activeRoomId: null,
   tourPlaying: false,

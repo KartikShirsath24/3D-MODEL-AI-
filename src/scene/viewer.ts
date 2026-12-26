@@ -25,6 +25,14 @@ import { buildNeighborhood } from './neighborhood';
 import { createSiteGroundManager } from './siteGround';
 import { applyInteriorLighting, createLightingRig } from './lighting';
 import { setGlobalVegetationQuality } from './vegetation';
+import { buildWorldEngine } from './worldEngine';
+import {
+  buildTranslucentLanterns,
+  createParticleSimulation,
+  createSpaceColonizationBlossomTree,
+} from './proceduralFoliage';
+import { buildAtmosphereFX } from './atmosphereFX';
+import { createCinematicPipeline } from './postprocessing';
 import {
   getGpuRendererString,
   getQualityProfile,
@@ -75,6 +83,7 @@ export interface ViewerCallbacks {
   onQualityChange?: (info: {
     preference: QualityPreference;
     effectiveTier: QualityTier;
+    cinemaFx?: boolean;
   }) => void;
   onLoadProgress?: (stage: string) => void;
 }
@@ -115,6 +124,14 @@ export class ArchitecturalViewer {
   private neighborhood: ReturnType<typeof buildNeighborhood>;
   private siteGround: ReturnType<typeof createSiteGroundManager>;
   private lighting: ReturnType<typeof createLightingRig>;
+  private worldEngine: ReturnType<typeof buildWorldEngine>;
+  private blossomGroup: THREE.Group;
+  private blossomTrees: Array<ReturnType<typeof createSpaceColonizationBlossomTree>> = [];
+  private lanterns: ReturnType<typeof buildTranslucentLanterns>;
+  private particles: ReturnType<typeof createParticleSimulation>;
+  private atmosphereFx: ReturnType<typeof buildAtmosphereFX>;
+  private cinematic: ReturnType<typeof createCinematicPipeline> | null = null;
+  private animTime = 0;
   private raycaster = new THREE.Raycaster();
   private pointer = new THREE.Vector2();
   private clock = new THREE.Clock();
@@ -318,20 +335,86 @@ export class ArchitecturalViewer {
     );
     this.lighting.setCloudOctaves(this.qualityProfile.cloudOctaves);
 
+    // Build World Engine (Ridged Multifractal Terrain, Procedural City, Ocean Bay, Dressing Rocks)
+    const isLowTier = this.isSoftwareGl || this.effectiveTier === 'performance';
+    this.worldEngine = buildWorldEngine(this.materials, isLowTier);
+    const oceanObj = this.worldEngine.group.getObjectByName('ocean-wave-spectrum');
+    this.freezeStaticMatrices(
+      this.worldEngine.group,
+      oceanObj ? new Set([oceanObj]) : new Set()
+    );
+    this.scene.add(this.worldEngine.group);
+
+    // Space Colonization Blossom Trees flanking the courtyard & north-west garden
+    this.blossomGroup = new THREE.Group();
+    this.blossomGroup.name = 'space-colonization-blossoms';
+    const treeA = createSpaceColonizationBlossomTree(this.materials, {
+      height: 5.4,
+      seed: 77,
+      blossomTint: 'sakura',
+    });
+    treeA.group.position.set(9.8, 0, 5.4);
+    const treeB = createSpaceColonizationBlossomTree(this.materials, {
+      height: 4.8,
+      seed: 131,
+      blossomTint: 'ivory',
+    });
+    treeB.group.position.set(-9.6, 0, -6.2);
+    this.blossomTrees = [treeA, treeB];
+    this.blossomGroup.add(treeA.group, treeB.group);
+    this.freezeStaticMatrices(this.blossomGroup, new Set());
+    this.scene.add(this.blossomGroup);
+
+    const blossomOrigins: THREE.Vector3[] = [];
+    for (const p of treeA.crownPositions) {
+      blossomOrigins.push(p.clone().add(treeA.group.position));
+    }
+    for (const p of treeB.crownPositions) {
+      blossomOrigins.push(p.clone().add(treeB.group.position));
+    }
+
+    // Translucent rice-paper garden lanterns & GPU-friendly particle simulation
+    this.lanterns = buildTranslucentLanterns(this.materials);
+    this.freezeStaticMatrices(this.lanterns.group, new Set());
+    this.scene.add(this.lanterns.group);
+
+    this.particles = createParticleSimulation(blossomOrigins, isLowTier);
+    this.scene.add(this.particles.group);
+
+    // Real GLSL Sphere-Traced SDF courtyard sculpture, ray-marched pool vapor & valley mist
+    this.atmosphereFx = buildAtmosphereFX();
+    this.scene.add(this.atmosphereFx.group);
+
+    // Cinematic postprocessing (Bloom + Crepuscular God Rays + Anamorphic Lens + Grade)
+    if (!this.isSoftwareGl) {
+      this.cinematic = createCinematicPipeline(
+        this.renderer,
+        this.scene,
+        this.camera,
+        width,
+        height
+      );
+      this.cinematic.resize(width, height, this.currentDpr);
+      if (this.effectiveTier === 'high' && !initialState.cinemaFx) {
+        this.state.cinemaFx = true;
+      }
+    }
+
     // Configure raycaster for room proxy layer 1
     this.raycaster.layers.set(1);
 
     // Initial state sync
-    this.applySceneState(initialState, true);
+    this.applySceneState(this.state, true);
 
     if (!this.isSoftwareGl && this.qualityProfile.tier !== 'performance') {
       this.renderer.compile(this.scene, this.camera);
     }
 
-    // Notify React of resolved effective tier
+    // Notify React of resolved effective tier & initial cinemaFx status
     this.callbacks.onQualityChange?.({
       preference: this.qualityPref,
       effectiveTier: this.effectiveTier,
+      cinemaFx: this.state.cinemaFx,
     });
 
     // Bind events
@@ -356,6 +439,21 @@ export class ArchitecturalViewer {
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
     this.renderer.setSize(width, height, false);
+    this.cinematic?.resize(width, height, targetDpr);
+  }
+
+  private isCinemaActive(): boolean {
+    return !this.isSoftwareGl && this.state.cinemaFx && Boolean(this.cinematic);
+  }
+
+  private renderActiveFrame() {
+    if (this.isCinemaActive() && this.cinematic) {
+      const atm = this.lighting.getAtmosphereState();
+      this.cinematic.updateSun(this.camera, atm.sunDir, atm.sunColor, atm.isNight);
+      this.cinematic.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   private freezeStaticMatrices(root: THREE.Object3D, dynamicRoots: Set<THREE.Object3D>) {
@@ -411,14 +509,43 @@ export class ArchitecturalViewer {
       this.state.interiorDimmer,
       profile.maxHeroPointLights
     );
+    this.syncAtmosphereVisibility();
     this.applyPixelRatio(this.computeIdleDpr());
     this.renderer.shadowMap.needsUpdate = true;
 
     this.callbacks.onQualityChange?.({
       preference: this.qualityPref,
       effectiveTier: this.effectiveTier,
+      cinemaFx: this.state.cinemaFx,
     });
     this.requestRender();
+  }
+
+  private syncAtmosphereVisibility() {
+    const s = this.state;
+    const hideForPlan = s.viewMode === 'level1' || s.viewMode === 'level2';
+    const useRealGround =
+      Boolean(this.activeCoords) &&
+      s.siteGroundMode !== 'studio' &&
+      !hideForPlan;
+    const allowDetailedFx =
+      !this.isSoftwareGl &&
+      (this.effectiveTier === 'high' || s.cinemaFx) &&
+      !hideForPlan &&
+      !useRealGround &&
+      !this.isTower;
+
+    this.worldEngine.group.visible =
+      s.showNeighborhood && !hideForPlan && !useRealGround;
+    this.blossomGroup.visible =
+      s.showNeighborhood && !hideForPlan && !useRealGround && !this.isTower;
+    this.lanterns.group.visible =
+      !hideForPlan && !useRealGround && !this.isTower;
+    this.particles.setEnabled(
+      allowDetailedFx && !this.isSoftwareGl
+    );
+    this.atmosphereFx.group.visible = allowDetailedFx;
+    this.atmosphereFx.setDetailedFX(allowDetailedFx);
   }
 
   public setFloorplanOpen(open: boolean) {
@@ -438,6 +565,7 @@ export class ArchitecturalViewer {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
 
     dom.addEventListener('pointerdown', this.handlePointerDown);
     dom.addEventListener('pointerup', this.handlePointerUp);
@@ -448,6 +576,12 @@ export class ArchitecturalViewer {
     this.controls.addEventListener('end', this.handleControlEnd);
     this.controls.addEventListener('change', this.handleControlChange);
   }
+
+  private handleVisibilityChange = () => {
+    if (!this.disposed && document.visibilityState === 'visible' && this.isCinemaActive()) {
+      this.requestRender();
+    }
+  };
 
   private handleContextLost = (e: Event) => {
     e.preventDefault();
@@ -491,6 +625,7 @@ export class ArchitecturalViewer {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    this.cinematic?.resize(width, height, this.currentDpr);
     this.requestRender();
   };
 
@@ -616,6 +751,8 @@ export class ArchitecturalViewer {
     this.neighborhood.group.visible =
       s.showNeighborhood && !hideNeighborhoodForPlan && !useRealGround && !this.isTower;
 
+    this.syncAtmosphereVisibility();
+
     // Toggle synthetic outer lawn / yard slab cleanly when real satellite or street parcel is shown
     for (const child of this.building.siteGroup.children) {
       if (child.userData.isOuterLawn || child.userData.isSiteLawn) {
@@ -661,6 +798,7 @@ export class ArchitecturalViewer {
         this.qualityProfile.maxHeroPointLights
       );
       this.neighborhood.setNightGlow(s.interiorLights, s.interiorDimmer);
+      this.lanterns.setGlow(s.interiorLights, s.interiorDimmer);
     }
 
     // Rotation control
@@ -1026,7 +1164,7 @@ export class ArchitecturalViewer {
     mimeType: 'image/png' | 'image/jpeg' = 'image/png',
     quality = 0.92
   ): string {
-    this.renderer.render(this.scene, this.camera);
+    this.renderActiveFrame();
     return this.renderer.domElement.toDataURL(mimeType, quality);
   }
 
@@ -1311,9 +1449,42 @@ export class ArchitecturalViewer {
         this.textures.waterNormal.offset.y += dt * 0.018;
       }
 
+      // Live shader & particle animation (world ocean waves, volumetric clouds, SDF sculpture, vapor, petals, embers)
+      this.animTime += dt;
+      const atm = this.lighting.getAtmosphereState();
+      this.lighting.setTime(this.animTime);
+      this.worldEngine.update({
+        timeSec: this.animTime,
+        sunDir: atm.sunDir,
+        sunColor: atm.sunColor,
+        skyHorizon: atm.skyHorizon,
+        skyZenith: atm.skyZenith,
+        isNight: atm.isNight,
+        interiorLights: this.state.interiorLights,
+        interiorDimmer: this.state.interiorDimmer,
+      });
+      if (this.atmosphereFx.group.visible) {
+        this.atmosphereFx.update({
+          timeSec: this.animTime,
+          sunDir: atm.sunDir,
+          sunColor: atm.sunColor,
+          skyHorizon: atm.skyHorizon,
+          isGoldenOrNight: atm.isGoldenOrNight,
+        });
+      }
+      if (this.particles.group.visible) {
+        this.particles.update(this.animTime, atm.isGoldenOrNight);
+      }
+      if (
+        this.isCinemaActive() &&
+        document.visibilityState === 'visible'
+      ) {
+        keepGoing = true;
+      }
+
       const renderStartMs = performance.now();
       this.controls.update();
-      this.renderer.render(this.scene, this.camera);
+      this.renderActiveFrame();
       const frameCostMs = performance.now() - renderStartMs;
 
       // Dynamic resolution & auto-tier governor during active motion only (zero idle CPU cost)
@@ -1457,6 +1628,7 @@ export class ArchitecturalViewer {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
 
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.handlePointerDown);
@@ -1469,6 +1641,12 @@ export class ArchitecturalViewer {
     this.controls.removeEventListener('change', this.handleControlChange);
     this.controls.dispose();
 
+    this.cinematic?.dispose();
+    this.atmosphereFx.dispose();
+    this.particles.dispose();
+    this.lanterns.dispose();
+    for (const bt of this.blossomTrees) bt.dispose();
+    this.worldEngine.dispose();
     this.lighting.dispose();
     this.siteGround.dispose();
     this.neighborhood.dispose();

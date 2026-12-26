@@ -284,6 +284,7 @@ export function createArchitecturalMaterials(
       metalness: 0.96,
       clearcoat: 0.35,
       clearcoatRoughness: 0.18,
+      anisotropy: 0.65,
       envMapIntensity: 1.35,
     })
   );

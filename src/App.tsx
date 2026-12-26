@@ -241,6 +241,13 @@ export default function App() {
           onSiteGroundStatus: (status) => setSiteGroundStatus(status),
           onQualityChange: (info) => {
             setEffectiveQualityTier(info.effectiveTier);
+            if (typeof info.cinemaFx === 'boolean') {
+              setState((prev) =>
+                prev.cinemaFx === info.cinemaFx
+                  ? prev
+                  : { ...prev, cinemaFx: info.cinemaFx! }
+              );
+            }
           },
           onLoadProgress: (stage) => {
             if (!cancelled) setStudioLoadingStage(stage);

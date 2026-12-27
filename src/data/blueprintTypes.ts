@@ -27,7 +27,98 @@ export type RoomFunctionType =
   | 'bathroom'
   | 'study'
   | 'lounge'
-  | 'foyer';
+  | 'foyer'
+  | 'verandah'
+  | 'balcony'
+  | 'utility'
+  | 'parking';
+
+export type DimensionConfidence = 'high' | 'medium' | 'low';
+
+export type CalibrationStatus = 'estimated' | 'calibrated';
+
+export interface ReconstructedRoomItem {
+  id: string;
+  name: string;
+  shortLabel: string;
+  level: 1 | 2;
+  type: RoomFunctionType;
+  /** Normalized bounding rect [x1, z1, x2, z2] in [0..1] across its floor drawing */
+  normRect: [number, number, number, number];
+  confidence: DimensionConfidence;
+  uncertaintyNote?: string;
+}
+
+export interface ReconstructedFloorSummary {
+  level: 1 | 2;
+  rooms: ReconstructedRoomItem[];
+  doorCount: number;
+  doorSwingNotes: string[];
+  windowCount: number;
+  stairNormRect?: [number, number, number, number] | null;
+  balconyCount: number;
+  verandahCount: number;
+  utilityCount: number;
+  parkingCount: number;
+  externalWallNote: string;
+  uncertainElements: string[];
+  missingInfo: string[];
+  notes?: string;
+}
+
+export interface ScaleCalibrationRecord {
+  referenceId: string; // 'footprint-width' | 'footprint-depth' | room.id
+  referenceLabel: string;
+  targetAxis: 'width' | 'depth';
+  measuredValue: number;
+  unit: 'm' | 'ft';
+  computedScaleFactor: number;
+  calibratedAt: string;
+}
+
+export interface DualFloorReconstructionDraft {
+  id: string;
+  name: string;
+  sourceFileName: string;
+  splitMode: 'dual' | 'single';
+  splitRatio: number; // 0.35..0.65 vertical split line for Left=Ground / Right=First
+  leftCropDataUrl?: string;
+  rightCropDataUrl?: string;
+  groundFloor: ReconstructedFloorSummary;
+  firstFloor: ReconstructedFloorSummary;
+  footprintWidthM: number;
+  footprintDepthM: number;
+  exteriorWallMm: number; // default 230
+  interiorWallMm: number; // default 115
+  floorHeightM: number; // default 3.0
+  calibrationStatus: CalibrationStatus;
+  calibration?: ScaleCalibrationRecord;
+  stairAlignmentDeltaM: number | null;
+  stairAligned: boolean | null;
+  missingFirstFloorWarning?: string;
+  analyzedAt: string;
+}
+
+export interface Stage6ValidationReport {
+  groundRoomsCount: number;
+  firstRoomsCount: number;
+  totalRoomsCount: number;
+  calibrationStatus: CalibrationStatus;
+  calibrationSummary: string;
+  uncertainElements: string[];
+  missingInfo: string[];
+  wallConnectivityStatus: 'passed' | 'warning';
+  wallConnectivityDetail: string;
+  stairAlignmentStatus: 'aligned' | 'offset' | 'unconfirmed' | 'single-floor';
+  stairAlignmentDetail: string;
+  stairAlignmentDeltaM: number | null;
+  floorOverlapStatus: 'passed' | 'warning';
+  floorOverlapDetail: string;
+  furnitureCollisionCount: number;
+  furnitureCollisionDetail: string;
+  sourceHonestyNote: string;
+  verifiedAt: string;
+}
 
 export interface CadWallSegment {
   x1: number;
@@ -318,6 +409,8 @@ export interface ArchitecturalBlueprint {
   footprintWidth: number; // 11..18 m
   footprintDepth: number; // 7.5..12 m
   wallHeight: number; // 2.9..3.6 m
+  exteriorWallThicknessM?: number;
+  interiorWallThicknessM?: number;
   roofType: RoofType;
   palette: {
     exteriorWall: string; // hex
@@ -342,6 +435,8 @@ export interface ArchitecturalBlueprint {
   architectAudit?: ArchitectAuditSummary;
   canonicalSpec?: CanonicalBuildingSpec;
   verificationReport?: SceneVerificationReport;
+  dualFloorDraft?: DualFloorReconstructionDraft;
+  stage6Report?: Stage6ValidationReport;
 }
 
 export const INTERIOR_THEMES: Array<{

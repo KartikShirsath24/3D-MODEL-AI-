@@ -293,6 +293,34 @@ function furnishRoom(
     const plant = createPlanter(m, 1.0);
     plant.position.set(rw * 0.34, 0, rd * 0.28);
     roomGroup.add(plant);
+  } else if (t === 'utility') {
+    addBox(roomGroup, rw - 0.04, 0.024, rd - 0.04, m.bathTile, 0, 0.005, 0, false, true);
+    const counterW = Math.min(2.2, rw * 0.78);
+    addBox(roomGroup, counterW, 0.88, 0.6, m.concrete, 0, 0.44, -rd / 2 + 0.36);
+    addBox(roomGroup, counterW + 0.02, 0.04, 0.62, m.marble, 0, 0.9, -rd / 2 + 0.36);
+    // Twin washer/dryer front-load modules
+    addBox(roomGroup, 0.58, 0.82, 0.58, m.plaster, -counterW * 0.24, 0.41, -rd / 2 + 0.37);
+    addBox(roomGroup, 0.58, 0.82, 0.58, m.plaster, counterW * 0.24, 0.41, -rd / 2 + 0.37);
+  } else if (t === 'verandah' || t === 'balcony') {
+    addBox(roomGroup, rw - 0.04, 0.022, rd - 0.04, m.travertine, 0, 0.005, 0, false, true);
+    if (rw >= 1.8 && rd >= 1.4) {
+      const ch = createLoungeChair(m);
+      ch.scale.setScalar(Math.max(0.72, Math.min(0.9, scaleFit * 0.88)));
+      ch.position.set(-rw * 0.22, 0, 0);
+      ch.rotation.y = 0.45;
+      roomGroup.add(ch);
+    }
+    const plant = createPlanter(m, 0.9);
+    plant.position.set(rw * 0.3, 0, rd * 0.18);
+    roomGroup.add(plant);
+  } else if (t === 'parking') {
+    // Unobstructed paved parking bay with subtle wheel-stop curb & perimeter clearance
+    addBox(roomGroup, rw - 0.06, 0.022, rd - 0.06, m.concrete, 0, 0.005, 0, false, true);
+    addBox(roomGroup, Math.min(2.1, rw * 0.68), 0.11, 0.16, m.matteBlackSteel, 0, 0.055, -rd * 0.34);
+    const laneL = addBox(roomGroup, 0.06, 0.025, rd * 0.72, m.plaster, -Math.min(1.15, rw * 0.34), 0.014, 0.05, false, false);
+    laneL.castShadow = false;
+    const laneR = addBox(roomGroup, 0.06, 0.025, rd * 0.72, m.plaster, Math.min(1.15, rw * 0.34), 0.014, 0.05, false, false);
+    laneR.castShadow = false;
   } else {
     // Foyer
     const consoleTop = addBox(roomGroup, 1.35, 0.04, 0.36, m.walnut, 0, 0.82, -rd * 0.22);

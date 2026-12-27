@@ -16,9 +16,9 @@ const INT_WALL_T = 0.14;
 const EXT_INSET = 0.14; // centerline of exterior wall from footprint edge
 
 function roomRole(type: RoomFunctionType): CanonicalRoomZone['role'] {
-  if (type === 'living' || type === 'dining' || type === 'lounge') return 'public';
-  if (type === 'kitchen' || type === 'bathroom') return 'wet';
-  if (type === 'foyer') return 'circulation';
+  if (type === 'living' || type === 'dining' || type === 'lounge' || type === 'verandah' || type === 'balcony') return 'public';
+  if (type === 'kitchen' || type === 'bathroom' || type === 'utility') return 'wet';
+  if (type === 'foyer' || type === 'parking') return 'circulation';
   return 'private';
 }
 
@@ -47,9 +47,9 @@ function chooseOpeningForRoom(
     };
   }
 
-  // Kitchen: counter-clearance ribbon window so base cabinets never poke into glazing
-  if (type === 'kitchen') {
-    const w = Math.min(2.6, maxOpenW);
+  // Kitchen / Utility: counter-clearance ribbon window
+  if (type === 'kitchen' || type === 'utility') {
+    const w = Math.min(type === 'utility' ? 1.5 : 2.6, maxOpenW);
     return {
       id: `${idPrefix}-kit-win`,
       type: 'window',
@@ -57,7 +57,26 @@ function chooseOpeningForRoom(
       widthM: w,
       sillM: 1.12,
       headM: wallH - 0.36,
-      label: 'Kitchen Ribbon Window',
+      label: type === 'utility' ? 'Utility Vent Window' : 'Kitchen Ribbon Window',
+    };
+  }
+
+  // Open covered outdoor zones (Verandah / Balcony / Parking)
+  if (type === 'verandah' || type === 'balcony' || type === 'parking') {
+    const w = Math.min(segLen - 0.6, Math.max(1.8, segLen * 0.8));
+    return {
+      id: `${idPrefix}-open-bay`,
+      type: 'sliding-door',
+      offsetM: (segLen - w) / 2,
+      widthM: w,
+      sillM: 0,
+      headM: Math.min(wallH - 0.14, 2.86),
+      label:
+        type === 'parking'
+          ? 'Parking Entry Opening'
+          : type === 'balcony'
+            ? 'Balcony Opening'
+            : 'Verandah Opening',
     };
   }
 
@@ -792,6 +811,28 @@ export function solveCanonicalBuilding(rawBp: ArchitecturalBlueprint): {
       allWalls.push(...ext2, ...int2.walls);
       allCols.push(...buildStructuralColumns(2, halfW, halfD, int2.splitX, int2.splitZ, stair));
     }
+  }
+
+  const extOverride =
+    typeof rawBp.exteriorWallThicknessM === 'number' &&
+    rawBp.exteriorWallThicknessM >= 0.1 &&
+    rawBp.exteriorWallThicknessM <= 0.6
+      ? rawBp.exteriorWallThicknessM
+      : null;
+  const intOverride =
+    typeof rawBp.interiorWallThicknessM === 'number' &&
+    rawBp.interiorWallThicknessM >= 0.06 &&
+    rawBp.interiorWallThicknessM <= 0.4
+      ? rawBp.interiorWallThicknessM
+      : null;
+  if (extOverride || intOverride) {
+    for (const w of allWalls) {
+      if (w.role === 'exterior' && extOverride) w.thickness = extOverride;
+      if (w.role === 'interior' && intOverride) w.thickness = intOverride;
+    }
+    solverNotes.push(
+      `Applied configured wall thickness: ${Math.round((extOverride ?? EXT_WALL_T) * 1000)} mm ext / ${Math.round((intOverride ?? INT_WALL_T) * 1000)} mm int.`
+    );
   }
 
   solverNotes.push(

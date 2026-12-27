@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import {
+  Columns2,
   Download,
   FileCode2,
   FileUp,
@@ -27,6 +28,7 @@ interface AIGeneratorModalProps {
   onClose: () => void;
   onGenerated: (bp: ArchitecturalBlueprint) => void;
   onSelectSaved: (bp: ArchitecturalBlueprint | null) => void;
+  onOpenDualFloor?: () => void;
 }
 
 const ACCEPTED_TYPES = '.dxf,.svg,.json,.png,.jpg,.jpeg,.webp,.pdf';
@@ -60,6 +62,7 @@ export function AIGeneratorModal({
   onClose,
   onGenerated,
   onSelectSaved,
+  onOpenDualFloor,
 }: AIGeneratorModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = useState<GeneratorModalTab>(initialTab);
@@ -456,6 +459,34 @@ export function AIGeneratorModal({
           </form>
         ) : (
           <form onSubmit={handleImportCad} className="mt-4 flex flex-col gap-3.5">
+            {onOpenDualFloor && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[#d9a460]/40 bg-[#d9a460]/10 px-3.5 py-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#d9a460]/20 text-[#d9a460]">
+                    <Columns2 className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-[#f7e2c1]">
+                      Dual-Floor Reconstruction (Test 001)
+                    </p>
+                    <p className="truncate text-[11px] text-[#c7baa2]">
+                      Split Left=Ground / Right=First, review detections &amp; calibrate scale before 3D.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenDualFloor();
+                  }}
+                  className="shrink-0 rounded-lg bg-[#d9a460] px-2.5 py-1.5 text-[11px] font-semibold text-[#14171c] hover:bg-[#ebb875]"
+                >
+                  Open
+                </button>
+              </div>
+            )}
+
             {/* Drag & Drop CAD File Upload Zone */}
             <div
               onDragOver={(e) => {

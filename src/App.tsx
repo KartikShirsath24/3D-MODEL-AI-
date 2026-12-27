@@ -5,6 +5,8 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
+  Columns2,
   Compass,
   ExternalLink,
   FileUp,
@@ -63,6 +65,7 @@ import {
   StudioPipelineModal,
   type StudioPipelineTab,
 } from './components/StudioPipelineModal';
+import { DualFloorReviewModal } from './components/DualFloorReviewModal';
 
 const SAVED_STORAGE_KEY = 'atelier-plan-saved-v1';
 const PLACEMENT_STORAGE_KEY = 'atelier-plan-placement-v1';
@@ -143,6 +146,8 @@ export default function App() {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [showFloorplan, setShowFloorplan] = useState(false);
   const [showGenerator, setShowGenerator] = useState(false);
+  const [showDualFloor, setShowDualFloor] = useState(false);
+  const [dualFloorMode, setDualFloorMode] = useState<'upload' | 'report'>('upload');
   const [showSiteMap, setShowSiteMap] = useState(false);
   const [showStudioModal, setShowStudioModal] = useState(false);
   const [showArchitectChat, setShowArchitectChat] = useState(false);
@@ -1410,6 +1415,30 @@ export default function App() {
         <button
           type="button"
           onClick={() => {
+            setDualFloorMode('upload');
+            setShowDualFloor(true);
+          }}
+          className="flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-white/15 bg-[#111419]/88 px-3 text-xs font-medium text-[#f3f1ed] transition-colors hover:border-[#d9a460]/60 hover:bg-[#1a1f27]"
+        >
+          <Columns2 className="h-3.5 w-3.5 text-[#d9a460]" />
+          <span>Dual-Floor</span>
+        </button>
+        {currentBlueprint?.stage6Report && (
+          <button
+            type="button"
+            onClick={() => {
+              setDualFloorMode('report');
+              setShowDualFloor(true);
+            }}
+            className="flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[#d9a460]/55 bg-[#111419]/92 px-3 text-xs font-medium text-[#f7d9ab] transition-colors hover:border-[#d9a460] hover:bg-[#1a1f27]"
+          >
+            <ClipboardCheck className="h-3.5 w-3.5 text-[#d9a460]" />
+            <span>Validation</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
             setStudioTab('blender');
             setShowStudioModal(true);
           }}
@@ -1821,8 +1850,22 @@ export default function App() {
           onClose={() => setShowGenerator(false)}
           onGenerated={(bp) => applyBlueprint(bp, true)}
           onSelectSaved={(bp) => applyBlueprint(bp, false)}
+          onOpenDualFloor={() => {
+            setDualFloorMode('upload');
+            setShowDualFloor(true);
+          }}
         />
       )}
+
+      {/* Dual-Floor Architectural Reconstruction (Test 001) & Stage 6 Report */}
+      <DualFloorReviewModal
+        open={showDualFloor}
+        initialMode={dualFloorMode}
+        activeReport={currentBlueprint?.stage6Report ?? null}
+        activeDraft={currentBlueprint?.dualFloorDraft ?? null}
+        onClose={() => setShowDualFloor(false)}
+        onBuildBlueprint={(bp) => applyBlueprint(bp, true)}
+      />
 
       {/* Real-World Interactive Plot Locator & Site Map Modal */}
       {showSiteMap && (

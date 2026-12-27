@@ -94,6 +94,10 @@ const VALID_ROOM_TYPES = new Set([
   'study',
   'lounge',
   'foyer',
+  'verandah',
+  'balcony',
+  'utility',
+  'parking',
 ]);
 
 function clampNum(v: unknown, min: number, max: number, fallback: number): number {
@@ -774,6 +778,280 @@ app.post('/api/import-cad', cadJsonParser, async (req, res) => {
               : 500;
     console.error('[import-cad error]', message);
     res.status(status).json({ error: message });
+  }
+});
+
+const DUAL_FLOOR_SCHEMA = {
+  type: 'object',
+  properties: {
+    floorTitle: { type: 'string' },
+    rooms: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          shortLabel: { type: 'string' },
+          type: {
+            type: 'string',
+            enum: [
+              'living',
+              'dining',
+              'kitchen',
+              'primary-bedroom',
+              'bedroom',
+              'bathroom',
+              'study',
+              'lounge',
+              'foyer',
+              'verandah',
+              'balcony',
+              'utility',
+              'parking',
+            ],
+          },
+          normX1: { type: 'number', description: 'Left edge normalized 0..1 across floor footprint' },
+          normZ1: { type: 'number', description: 'Top/North edge normalized 0..1' },
+          normX2: { type: 'number', description: 'Right edge normalized 0..1' },
+          normZ2: { type: 'number', description: 'Bottom/South edge normalized 0..1' },
+          confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+          uncertaintyNote: { type: 'string' },
+        },
+        required: ['name', 'shortLabel', 'type', 'normX1', 'normZ1', 'normX2', 'normZ2', 'confidence'],
+      },
+    },
+    doorCount: { type: 'number' },
+    doorSwingNotes: { type: 'array', items: { type: 'string' } },
+    windowCount: { type: 'number' },
+    hasStaircase: { type: 'boolean' },
+    stairX1: { type: 'number' },
+    stairZ1: { type: 'number' },
+    stairX2: { type: 'number' },
+    stairZ2: { type: 'number' },
+    balconyCount: { type: 'number' },
+    verandahCount: { type: 'number' },
+    utilityCount: { type: 'number' },
+    parkingCount: { type: 'number' },
+    estimatedAspectRatio: {
+      type: 'number',
+      description: 'Estimated footprint width divided by depth (e.g., 1.25)',
+    },
+    externalWallNote: { type: 'string' },
+    uncertainElements: { type: 'array', items: { type: 'string' } },
+    missingInfo: { type: 'array', items: { type: 'string' } },
+    notes: { type: 'string' },
+  },
+  required: ['rooms', 'doorCount', 'windowCount', 'hasStaircase', 'uncertainElements', 'missingInfo'],
+};
+
+function sanitizeNormRect(x1: unknown, z1: unknown, x2: unknown, z2: unknown): [number, number, number, number] {
+  const a = clampNum(x1, 0, 0.96, 0.05);
+  const b = clampNum(z1, 0, 0.96, 0.05);
+  const c = clampNum(x2, Math.min(0.99, a + 0.08), 1, Math.min(1, a + 0.25));
+  const d = clampNum(z2, Math.min(0.99, b + 0.08), 1, Math.min(1, b + 0.25));
+  return [Number(a.toFixed(3)), Number(b.toFixed(3)), Number(c.toFixed(3)), Number(d.toFixed(3))];
+}
+
+function sanitizeFloorSummary(raw: Record<string, unknown>, level: 1 | 2) {
+  const rawRooms = Array.isArray(raw.rooms) ? raw.rooms : [];
+  const rooms = rawRooms.slice(0, 18).map((item, idx) => {
+    const r = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const rawType = typeof r.type === 'string' ? r.type.trim() : 'bedroom';
+    const type = VALID_ROOM_TYPES.has(rawType) ? rawType : 'bedroom';
+    const conf = r.confidence === 'high' || r.confidence === 'low' ? r.confidence : 'medium';
+    const name = safeStr(r.name, 42, `Room ${idx + 1}`);
+    return {
+      id: `l${level}-r${idx + 1}-${type}`,
+      name,
+      shortLabel: safeStr(r.shortLabel, 12, name.slice(0, 10)),
+      level,
+      type,
+      normRect: sanitizeNormRect(r.normX1, r.normZ1, r.normX2, r.normZ2),
+      confidence: conf as 'high' | 'medium' | 'low',
+      uncertaintyNote: typeof r.uncertaintyNote === 'string' && r.uncertaintyNote.trim()
+        ? r.uncertaintyNote.trim().slice(0, 140)
+        : undefined,
+    };
+  });
+
+  const hasStair = Boolean(raw.hasStaircase);
+  const stairNormRect = hasStair
+    ? sanitizeNormRect(raw.stairX1, raw.stairZ1, raw.stairX2, raw.stairZ2)
+    : null;
+
+  return {
+    level,
+    rooms,
+    doorCount: Math.round(clampNum(raw.doorCount, 0, 40, rooms.length)),
+    doorSwingNotes: Array.isArray(raw.doorSwingNotes)
+      ? raw.doorSwingNotes.map((s) => safeStr(s, 100, '')).filter(Boolean).slice(0, 12)
+      : [],
+    windowCount: Math.round(clampNum(raw.windowCount, 0, 40, Math.max(2, rooms.length))),
+    stairNormRect,
+    balconyCount: Math.round(clampNum(raw.balconyCount, 0, 10, rooms.filter((r) => r.type === 'balcony').length)),
+    verandahCount: Math.round(clampNum(raw.verandahCount, 0, 6, rooms.filter((r) => r.type === 'verandah').length)),
+    utilityCount: Math.round(clampNum(raw.utilityCount, 0, 6, rooms.filter((r) => r.type === 'utility').length)),
+    parkingCount: Math.round(clampNum(raw.parkingCount, 0, 6, rooms.filter((r) => r.type === 'parking').length)),
+    externalWallNote: safeStr(raw.externalWallNote, 140, 'Assumed continuous exterior masonry envelope (unverified scale).'),
+    uncertainElements: Array.isArray(raw.uncertainElements)
+      ? raw.uncertainElements.map((s) => safeStr(s, 140, '')).filter(Boolean).slice(0, 14)
+      : [],
+    missingInfo: Array.isArray(raw.missingInfo)
+      ? raw.missingInfo.map((s) => safeStr(s, 140, '')).filter(Boolean).slice(0, 14)
+      : [],
+    notes: typeof raw.notes === 'string' ? raw.notes.trim().slice(0, 260) : undefined,
+    aspectRatio: clampNum(raw.estimatedAspectRatio, 0.55, 2.2, 1.3),
+  };
+}
+
+app.post('/api/reconstruct-dual-plan', cadJsonParser, async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured yet in Settings > Secrets for architectural image analysis.',
+      });
+      return;
+    }
+
+    const splitMode = req.body?.splitMode === 'single' ? 'single' : 'dual';
+    const fileName = safeStr(req.body?.fileName, 80, 'floor-plan.jpg');
+    const leftRaw = typeof req.body?.groundImageBase64 === 'string' ? req.body.groundImageBase64.trim() : '';
+    const rightRaw = typeof req.body?.firstImageBase64 === 'string' ? req.body.firstImageBase64.trim() : '';
+    const splitRatio = clampNum(req.body?.splitRatio, 0.25, 0.75, 0.5);
+    const exteriorWallMm = Math.round(clampNum(req.body?.exteriorWallMm, 100, 450, 230));
+    const interiorWallMm = Math.round(clampNum(req.body?.interiorWallMm, 75, 300, 115));
+    const floorHeightM = Number(clampNum(req.body?.floorHeightM, 2.6, 4.2, 3.0).toFixed(2));
+
+    if (!leftRaw) {
+      res.status(400).json({ error: 'Ground floor image payload is missing.' });
+      return;
+    }
+    if (splitMode === 'dual' && !rightRaw) {
+      res.status(400).json({ error: 'First floor image payload is missing in dual-floor mode.' });
+      return;
+    }
+
+    const toB64 = (dataUrl: string) => (dataUrl.includes(',') ? dataUrl.split(',').pop()!.trim() : dataUrl);
+    const detectMime = (dataUrl: string) =>
+      dataUrl.startsWith('data:image/png')
+        ? 'image/png'
+        : dataUrl.startsWith('data:image/webp')
+          ? 'image/webp'
+          : 'image/jpeg';
+
+    const analyzeOneFloor = async (imgDataUrl: string, level: 1 | 2) => {
+      const label = level === 1 ? 'GROUND FLOOR' : 'FIRST FLOOR';
+      const promptText =
+        `Analyze this SINGLE ${label} architectural floor plan drawing (${fileName}) INDEPENDENTLY. ` +
+        `Do NOT assume another floor matches this layout. ` +
+        `Identify every visible room/space with normalized [0..1] bounding coordinates (normX1=left, normZ1=north/top, normX2=right, normZ2=south/bottom) preserving exact relative proportions and spatial positions. ` +
+        `Include bedrooms, living, dining, kitchen, bathrooms/toilets, foyer/lobby, verandah, balcony, utility, parking. ` +
+        `Count doors (and summarize visible swing directions), windows, balconies, verandah, utility, parking. Locate the staircase normalized rect if visible. ` +
+        `CRITICAL HONESTY: Do NOT invent exact metric dimensions if unreadable. Mark low/medium confidence honestly and list every uncertain element and missing piece of architectural info (e.g., unreadable room labels, missing scale, unconfirmed door swings, unclear wall thickness).`;
+
+      const interaction = await callWithRetry(() =>
+        ai.interactions.create({
+          model: 'gemini-helium',
+          system_instruction:
+            'You are a licensed Principal Residential Architect performing Stage 1 visual floor-plan audit. Be strictly honest about unreadable text, missing scales, and uncertain elements. Never invent verified dimensions.',
+          input: [
+            {
+              type: 'image' as const,
+              mime_type: detectMime(imgDataUrl),
+              data: toB64(imgDataUrl),
+            },
+            { type: 'text' as const, text: promptText },
+          ],
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: DUAL_FLOOR_SCHEMA,
+          },
+          generation_config: { thinking_level: 'medium' },
+          store: false,
+        })
+      );
+
+      const text = interaction.output_text?.trim();
+      if (!text) throw new Error(`Gemini returned empty analysis for ${label}.`);
+      return sanitizeFloorSummary(JSON.parse(text) as Record<string, unknown>, level);
+    };
+
+    const groundRaw = await analyzeOneFloor(leftRaw, 1);
+    let firstRaw: ReturnType<typeof sanitizeFloorSummary>;
+    let missingFirstFloorWarning: string | undefined;
+
+    if (splitMode === 'dual') {
+      firstRaw = await analyzeOneFloor(rightRaw, 2);
+    } else {
+      firstRaw = {
+        level: 2,
+        rooms: [],
+        doorCount: 0,
+        doorSwingNotes: [],
+        windowCount: 0,
+        stairNormRect: null,
+        balconyCount: 0,
+        verandahCount: 0,
+        utilityCount: 0,
+        parkingCount: 0,
+        externalWallNote: 'Single-floor drawing supplied — no First Floor drawing detected.',
+        uncertainElements: [],
+        missingInfo: ['No separate First Floor drawing was provided; reconstructed as single-storey preview without inventing an upper floor.'],
+        notes: undefined,
+        aspectRatio: groundRaw.aspectRatio,
+      };
+      missingFirstFloorWarning =
+        'Only one floor drawing was supplied (no separate Right / First Floor layout). Upload a dual-floor side-by-side image to reconstruct both storeys.';
+    }
+
+    const aspect = clampNum(groundRaw.aspectRatio, 0.7, 2.0, 1.3);
+    const provisionalWidthM = Number(Math.max(10.0, Math.min(18.0, 12.0 * Math.sqrt(aspect))).toFixed(2));
+    const provisionalDepthM = Number(Math.max(8.0, Math.min(14.0, provisionalWidthM / aspect)).toFixed(2));
+
+    let stairAlignmentDeltaM: number | null = null;
+    let stairAligned: boolean | null = null;
+    if (groundRaw.stairNormRect && firstRaw.stairNormRect) {
+      const gs = groundRaw.stairNormRect;
+      const fs = firstRaw.stairNormRect;
+      const gcx = ((gs[0] + gs[2]) * 0.5) * provisionalWidthM;
+      const gcz = ((gs[1] + gs[3]) * 0.5) * provisionalDepthM;
+      const fcx = ((fs[0] + fs[2]) * 0.5) * provisionalWidthM;
+      const fcz = ((fs[1] + fs[3]) * 0.5) * provisionalDepthM;
+      stairAlignmentDeltaM = Number(Math.hypot(fcx - gcx, fcz - gcz).toFixed(2));
+      stairAligned = stairAlignmentDeltaM <= 0.85;
+    }
+
+    const { aspectRatio: _ga, ...groundFloor } = groundRaw;
+    const { aspectRatio: _fa, ...firstFloor } = firstRaw;
+    void _ga;
+    void _fa;
+
+    res.json({
+      draft: {
+        id: `t001-${Date.now()}`,
+        name: fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 36) || 'Reconstructed Residence',
+        sourceFileName: fileName,
+        splitMode,
+        splitRatio,
+        groundFloor,
+        firstFloor,
+        footprintWidthM: provisionalWidthM,
+        footprintDepthM: provisionalDepthM,
+        exteriorWallMm,
+        interiorWallMm,
+        floorHeightM,
+        calibrationStatus: 'estimated',
+        stairAlignmentDeltaM,
+        stairAligned,
+        missingFirstFloorWarning,
+        analyzedAt: new Date().toISOString(),
+      },
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Dual-floor analysis failed.';
+    console.error('[reconstruct-dual-plan error]', message);
+    res.status(500).json({ error: message });
   }
 });
 
